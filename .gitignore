@@ -1,0 +1,18 @@
+# Browser, local files and test outputs
+.edge-user/
+tests/profile/
+tests/*.jpg
+tests/v2.cjs
+node_modules/
+*.log
+*.drawio
+.DS_Store
+__pycache__/
+.env*
+# Generated packages, native registration and retired local launchers
+dist/
+build/
+promo/
+host/*
+!host/instructions.txt
+!host/schema.json

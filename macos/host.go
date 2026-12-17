@@ -1,0 +1,244 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+	"unicode/utf8"
+)
+
+const origin = "chrome-extension://lbkiejjaagdhinokgbjkdcfikoomgjpe/"
+const limit = 640000
+
+type config struct {
+	Launcher string
+	Managed  bool
+}
+type request struct {
+	Type, Mode, Scope, Prompt string
+	Cells, History            []json.RawMessage
+}
+type answer struct {
+	Reply   string            `json:"reply"`
+	Changes []json.RawMessage `json:"changes"`
+}
+type obj map[string]any
+type limited struct {
+	bytes.Buffer
+	max int
+}
+
+func (l *limited) Write(b []byte) (int, error) {
+	n := len(b)
+	if l.Len() < l.max {
+		l.Buffer.Write(b[:min(n, l.max-l.Len())])
+	}
+	return n, nil
+}
+func (l *limited) ReadFrom(r io.Reader) (int64, error) { return io.Copy(struct{ io.Writer }{l}, r) }
+
+func (c config) command(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, c.Launcher, args...)
+	cmd.Dir = dir
+	// Browser launches do not necessarily inherit Homebrew or npm paths.
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(c.Launcher)+":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:"+os.Getenv("PATH"))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second
+	return cmd
+}
+func (c config) probe(dir string, version bool) error {
+	if !valid(c.Launcher) || (c.Managed || managed()) && !wrapper(c.Launcher) {
+		return errors.New("Codex 启动器不可用，请重新打开安装器检查配置。")
+	}
+	if version {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var out = limited{max: 2048}
+		cmd := c.command(ctx, dir, "--version")
+		cmd.Stdout = &out
+		if cmd.Run() != nil || !strings.Contains(strings.ToLower(out.String()), "codex") {
+			return errors.New("无法启动 Codex CLI，请确认选中的文件能运行 codex --version。")
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	if c.command(ctx, dir, "login", "status").Run() != nil {
+		if ctx.Err() != nil {
+			return errors.New("本机 Codex 启动超时，请检查启动器后重试。")
+		}
+		if c.Managed {
+			return errors.New("请检查订阅中心的设备授权与凭据同步状态。")
+		}
+		return errors.New("无法确认本机登录，请先在终端检查 codex login status。")
+	}
+	return nil
+}
+func (c config) query(ctx context.Context, dir string, m request) any {
+	if strings.TrimSpace(m.Prompt) == "" || utf8.RuneCountInString(m.Prompt) > 4000 || m.Cells == nil || len(m.Cells) > 1200 || len(m.History) > 6 {
+		return obj{"error": "请缩小选区或缩短问题。"}
+	}
+	if !valid(c.Launcher) || (c.Managed || managed()) && !wrapper(c.Launcher) {
+		return obj{"error": "启动器已变更，请重新运行安装器。"}
+	}
+	mode, scope := "建议修改", "当前选区"
+	if m.Mode == "ask" {
+		mode = "问答"
+	}
+	if m.Scope == "page" {
+		scope = "当前页"
+	}
+	data, err := json.Marshal(obj{"mode": mode, "scope": scope, "diagram": m.Cells, "history": m.History, "request": m.Prompt})
+	if err != nil {
+		return obj{"error": "请求格式无效。"}
+	}
+	instructions, _ := assets.ReadFile("assets/instructions.txt")
+	cmd := c.command(ctx, dir, "exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "-c", "features.shell_tool=false", "-c", "mcp_servers.cua_repl.enabled=false", "-c", "mcp_servers.node_repl.enabled=false", "-c", "mcp_servers.cannlab.enabled=false", "--json", "--output-schema", "schema.json", "-")
+	cmd.Stdin = io.MultiReader(bytes.NewReader(instructions), strings.NewReader("\n"), bytes.NewReader(data))
+	out, problem := &limited{max: 4000000}, &limited{max: 16384}
+	cmd.Stdout = out
+	cmd.Stderr = problem
+	err = cmd.Run()
+	var last string
+	sc := bufio.NewScanner(bytes.NewReader(out.Bytes()))
+	sc.Buffer(nil, 2000000)
+	for sc.Scan() {
+		var event struct {
+			Type string
+			Item struct{ Type, Text string }
+		}
+		if json.Unmarshal(sc.Bytes(), &event) != nil {
+			continue
+		}
+		if event.Type == "item.completed" && event.Item.Type == "agent_message" {
+			last = event.Item.Text
+		}
+		if event.Type == "turn.failed" || event.Type == "error" {
+			problem.Write(sc.Bytes())
+		}
+	}
+	var a answer
+	if err == nil && sc.Err() == nil && json.Unmarshal([]byte(last), &a) == nil && a.Changes != nil && a.Reply != "" {
+		if m.Mode == "ask" {
+			a.Changes = []json.RawMessage{}
+		}
+		return a
+	}
+	reason := strings.ToLower(problem.String())
+	if strings.Contains(reason, "429") || strings.Contains(reason, "usage limit") {
+		return obj{"error": "Codex 用量或频率受限，请稍后重试。"}
+	}
+	if strings.Contains(reason, "401") || strings.Contains(reason, "unauthorized") {
+		return obj{"error": "请检查本机 Codex 授权状态。"}
+	}
+	return obj{"error": "没有收到有效建议，请检查 Codex CLI 版本、网络和模型配置。"}
+}
+
+func send(w io.Writer, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if len(b) > limit {
+		b = []byte(`{"error":"结果过长，请缩小修改范围。"}`)
+	}
+	if err = binary.Write(w, binary.LittleEndian, uint32(len(b))); err != nil {
+		return err
+	}
+	_, err = w.Write(b)
+	return err
+}
+func readMessages(r io.Reader, in chan<- request, done <-chan struct{}) {
+	defer close(in)
+	for {
+		var n uint32
+		if binary.Read(r, binary.LittleEndian, &n) != nil || n == 0 || n > limit {
+			return
+		}
+		buf := make([]byte, n)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return
+		}
+		var m request
+		if json.Unmarshal(buf, &m) != nil {
+			return
+		}
+		select {
+		case in <- m:
+		case <-done:
+			return
+		}
+	}
+}
+func serve(dir string, r io.Reader, w io.Writer) error {
+	var c config
+	b, err := os.ReadFile(filepath.Join(dir, "launcher.json"))
+	if err != nil || json.Unmarshal(b, &c) != nil {
+		return send(w, obj{"error": "请打开 Mac 安装器修复本机连接。"})
+	}
+	in := make(chan request)
+	done := make(chan struct{})
+	defer close(done)
+	go readMessages(r, in, done)
+	var result chan any
+	var cancel context.CancelFunc
+	stop := func() {
+		if cancel != nil {
+			cancel()
+			<-result
+			cancel = nil
+			result = nil
+		}
+	}
+	defer stop()
+	ready := false
+	for {
+		var reply any
+		select {
+		case reply = <-result:
+			cancel()
+			cancel = nil
+			result = nil
+		case m, ok := <-in:
+			if !ok {
+				return nil
+			}
+			switch {
+			case m.Type == "cancel":
+				stop()
+				reply = obj{"cancelled": true}
+			case result != nil:
+				reply = obj{"error": "请等待当前请求完成。"}
+			case m.Type == "ping":
+				err := c.probe(dir, false)
+				ready = err == nil
+				if ready {
+					reply = obj{"ready": true}
+				} else {
+					reply = obj{"error": err.Error()}
+				}
+			case m.Type == "ask" && ready:
+				ctx, abort := context.WithCancel(context.Background())
+				cancel = abort
+				result = make(chan any, 1)
+				go func(ch chan any) { ch <- c.query(ctx, dir, m) }(result)
+				continue
+			default:
+				reply = obj{"error": "请先重新连接本机 Codex。"}
+			}
+		}
+		if err := send(w, reply); err != nil {
+			return err
+		}
+	}
+}
