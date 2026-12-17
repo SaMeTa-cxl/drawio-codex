@@ -2,6 +2,8 @@
 
 在 [draw.io 网页版](https://app.diagrams.net/) 里选中图形，用中文告诉 Codex 想改什么。核对修改清单后，直接应用到画布。图形和连线仍可编辑，整批改动可以一次撤销。
 
+**[观看 56 秒安装与改图实录（哔哩哔哩）](https://www.bilibili.com/video/BV17LUtz2E2q/)**　从安装 Edge 扩展到重新排版一张论文架构图。视频演示了「完全自动」模式，首次使用默认是「手动确认」。
+
 **[下载 Windows 安装程序](https://github.com/SaMeTa-cxl/drawio-codex/releases/latest/download/DrawioCodex-Setup.exe)** · **[下载 macOS 通用版](https://github.com/SaMeTa-cxl/drawio-codex/releases/latest/download/DrawioCodex-macOS.zip)** · [版本说明](https://github.com/SaMeTa-cxl/drawio-codex/releases/latest)
 
 ![示例：让 Codex 将三个模块等距对齐，保留原有文字与连线](docs/preview.svg)
