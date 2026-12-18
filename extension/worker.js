@@ -1,6 +1,23 @@
 'use strict';
 const isEditor=url=>url?.startsWith('https://app.diagrams.net/');
 const valid=s=>s.id===chrome.runtime.id&&s.frameId===0&&s.tab?.id&&isEditor(s.url);
+// Never fetch an arbitrary model-provided URL or include the diagram as a referrer.
+chrome.runtime.onMessage.addListener((m,s,reply)=>{
+ if(!valid(s)||m?.type!=='icon')return;
+ const name=m.asset,color=m.color
+ if(typeof name!=='string'||!/^[a-z0-9][a-z0-9-]{0,47}:[a-z0-9][a-z0-9-]{0,99}$/.test(name)||
+    !/^(original|#[0-9a-f]{6})$/i.test(color)){reply({error:'图标名称或颜色无效。'});return}
+ const url='https://api.iconify.design/'+name.replace(':','/')+'.svg'+(color==='original'?'':'?color='+encodeURIComponent(color))
+ ;(async()=>{
+  const res=await fetch(url,{credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(12000)})
+  if(res.status===404)return {error:'未找到图标 '+name+'，请换一个图标名称。'}
+  if(!res.ok||!res.headers.get('content-type')?.startsWith('image/svg+xml')||Number(res.headers.get('content-length'))>262144)throw Error()
+  const svg=await res.text()
+  if(svg.length>262144)throw Error()
+  return {svg}
+ })().then(reply,()=>reply({error:'无法下载图标 '+name+'，请检查网络或直接附上 SVG。'}))
+ return true
+})
 chrome.action.onClicked.addListener(async tab=>{
  if(!isEditor(tab.url)){await chrome.tabs.create({url:'https://app.diagrams.net/'});return}
  try{
@@ -42,7 +59,8 @@ chrome.runtime.onMessage.addListener((m,s,reply)=>{
   if((m.action==='apply'&&(!m.identity||!m.instance))||(m.identity&&m.identity!==identity))throw Error('文件已切换，请重新发送。');
   const [res]=await chrome.scripting.executeScript({
    target:{tabId:tab.id,documentIds:[s.documentId]},world:'MAIN',func:drawioAction,
-   args:[m.action,m.scope,m.revision||null,m.ops||null,m.instance||null,m.allowEmpty===true,m.action==='read'&&m.visual===true]
+   // executeScript drops null object properties, including explicit endpoint detachment.
+   args:[m.action,m.scope,m.revision||null,m.ops?JSON.stringify(m.ops):null,m.instance||null,m.allowEmpty===true,m.action==='read'&&m.visual===true]
   });
   if(!res?.result||res.documentId!==s.documentId)throw Error('绘图页已刷新，请重新发送。');
   return {...res.result,scope:m.scope,identity};
@@ -86,7 +104,7 @@ chrome.runtime.onInstalled.addListener(()=>{
 // Keep the worker self-contained so a cold start needs no further script fetch.
 
 // Serialized by chrome.scripting. Identity probes stop before any graph content is read.
-function drawioAction(action,scope,expected,patch,expectedInstance,allowEmpty,visual){
+function drawioAction(action,scope,expected,patchJson,expectedInstance,allowEmpty,visual){
  try{
   if(location.origin!=='https://app.diagrams.net'||window!==top)throw Error('请在 draw.io 网页编辑器中打开本地文件。')
   const host=[...document.querySelectorAll('.geDiagramContainer')].find(h=>h.clientWidth&&h.clientHeight)
@@ -167,11 +185,19 @@ function drawioAction(action,scope,expected,patch,expectedInstance,allowEmpty,vi
    temp.innerHTML=v.replace(/<br\s*\/?>|<\/div>/gi,'\n')
    return temp.content.textContent.trim()
   }
+  const edgeKeys=['edgeStyle','noEdgeStyle','curved','exitX','exitY','entryX','entryY','exitDx','exitDy','entryDx','entryDy','exitPerimeter','entryPerimeter']
+  const point=p=>p?{x:p.x,y:p.y}:undefined
   const cells=[...items].map(([id,c])=>{
    const style=graph.getCellStyle(c),geo=model.getGeometry(c)||{}
    const shape=typeof style.shape==='string'?style.shape:''
    const props=Object.fromEntries(Object.keys(allowed).filter(k=>style[k]!=null&&['number','string'].includes(typeof style[k])).map(k=>[k,String(style[k]).slice(0,60)]))
-   return {id,type:model.isEdge(c)?'edge':'node',shape,text:label(c).slice(0,1500),parent:c.parent?.id,source:c.source?.id,target:c.target?.id,x:geo.x,y:geo.y,width:geo.width,height:geo.height,relative:!!geo.relative,style:props}
+   const cell={id,type:model.isEdge(c)?'edge':'node',shape,text:label(c).slice(0,1500),parent:c.parent?.id,source:c.source?.id,target:c.target?.id,x:geo.x,y:geo.y,width:geo.width,height:geo.height,relative:!!geo.relative,style:props}
+   if(shape==='image'&&style.codexIcon)cell.icon=String(style.codexIcon).slice(0,150)
+   if(model.isEdge(c)){
+    for(const k of edgeKeys)if(['number','string'].includes(typeof style[k]))props[k]=String(style[k]).slice(0,60)
+    Object.assign(cell,{sourcePoint:point(geo.sourcePoint),targetPoint:point(geo.targetPoint),points:geo.points?.map(point),labelOffset:point(geo.offset)})
+   }
+   return cell
   })
   if(JSON.stringify(cells).length>165000)throw Error('图表内容过多，请只选择要修改的模块。')
   // The revision stays within the browser. No unrelated page content is sent to the host.
@@ -212,11 +238,13 @@ function drawioAction(action,scope,expected,patch,expectedInstance,allowEmpty,vi
    }catch{throw Error('无法生成高清图。请缩小范围、将外链图片嵌入图表，或关闭“高清图”后重试。')}
    return result
   }
+  const patch=patchJson&&JSON.parse(patchJson)
   if(action!=='apply'||!Array.isArray(patch)||!patch.length)throw Error('没有可应用的修改。')
   if(expected!==revision)throw Error('画布或选区已经变化。请恢复原选区或重新发送要求。')
   if(!graph.isEnabled())throw Error('当前图表不可编辑。')
   const known=new Map(items),inserted=new Set(),removed=new Set(),jobs=[]
-  function check(condition,msg){if(!condition)throw Error(msg||'部分修改无法安全执行，未应用。请简化要求。')}
+  class EditError extends Error {}
+  function check(condition,msg){if(!condition)throw new EditError(msg||'部分修改无法安全执行，未应用。请简化要求。')}
   function text(s){check(typeof s==='string'&&s.length<5000&&!/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(s));return s}
   function coord(v){check(Number.isFinite(v)&&Math.abs(v)<=100000);return v}
   function size(v){check(coord(v)>=1&&v<=30000);return v}
@@ -230,9 +258,131 @@ function drawioAction(action,scope,expected,patch,expectedInstance,allowEmpty,vi
    check(typeof id==='string'&&/^new[\w-]{1,40}$/.test(id)&&!known.has(id)&&!model.getCell(id),'新增图形编号冲突，请重新生成。')
    known.set(id,c);inserted.add(c)
   }
+  // Use live model geometry: earlier jobs in this transaction may have moved a
+  // group, while the view still contains coordinates from before the edit.
+  function origin(cell){
+   const g=cell?.geometry
+   if(!g)return {x:0,y:0}
+   const p=origin(cell.parent),parent=cell.parent?.geometry
+   if(g.relative&&parent)return {x:p.x+g.x*parent.width+(g.offset?.x||0),y:p.y+g.y*parent.height+(g.offset?.y||0)}
+   return {x:p.x+g.x,y:p.y+g.y}
+  }
+  function edgeStyle(c,values){
+   let style=c.style||''
+   for(const [key,value] of Object.entries(values))style=mxUtils.setStyle(style,key,value==null?null:String(value))
+   model.setStyle(c,style)
+  }
+  function anchor(c,g,source,node,x,y){
+   const key=source?'exit':'entry'
+   edgeStyle(c,{[key+'X']:node?x:null,[key+'Y']:node?y:null,[key+'Perimeter']:node?0:null,
+    [key+'Dx']:null,[key+'Dy']:null,[source?'sourcePort':'targetPort']:null})
+   g.setTerminalPoint(node?null:new mxPoint(x,y),source)
+  }
+  function alignEdge(c,g,mode){
+   const base=origin(c.parent),style=graph.getCellStyle(c)
+   function end(source){
+    const node=model.getTerminal(c,source),key=source?'exit':'entry'
+    if(!node){
+     const p=g.getTerminalPoint(source)
+     check(p,'连线缺少端点，请先指定连接位置。')
+     return {x:p.x,y:p.y,cx:p.x,cy:p.y,w:0,h:0}
+    }
+    const pos=origin(node),w=node.geometry?.width,h=node.geometry?.height
+    const x=pos.x-base.x,y=pos.y-base.y
+    if(!w||!h||!node.vertex||+graph.getCellStyle(node).rotation||style[source?'sourcePort':'targetPort'])return null
+    return {node,x,y,w,h,cx:x+w*Number(style[key+'X']??.5),cy:y+h*Number(style[key+'Y']??.5)}
+   }
+   const a=end(true),b=end(false)
+   check(!c.source||c.source!==c.target,'自环连线不能直接拉直。')
+   if(!a||!b){
+    check(mode==='auto','此连线无法自动调整锚点，请指定端点或使用直连。')
+    return
+   }
+   check([a.cx,a.cy,b.cx,b.cy].every(Number.isFinite),'连线的锚点坐标无效，请先重新指定端点。')
+   const across=a.x+a.w<=b.x||b.x+b.w<=a.x
+   const down=a.y+a.h<=b.y||b.y+b.h<=a.y
+   const preferHorizontal=across===down?Math.abs(b.cx-a.cx)>=Math.abs(b.cy-a.cy):across
+   const horizontal=mode==='horizontal'||(mode==='auto'&&preferHorizontal)
+   const axis=horizontal?'y':'x',span=horizontal?'h':'w',center=horizontal?'cy':'cx'
+   const fixed=[a,b].filter(p=>p.node)
+   const lo=Math.max(...fixed.map(p=>p[axis])),hi=Math.min(...fixed.map(p=>p[axis]+p[span]))
+   if(lo>hi){
+    check(mode==='auto','两个模块没有可对齐的公共区间，请先移动模块或改用直连。')
+    return
+   }
+   const level=Math.max(lo,Math.min(hi,(a[center]+b[center])/2))
+   for(const [p,q] of [[a,b],[b,a]]){
+    let x=p.x,y=p.y
+    if(p.node){
+     x=horizontal?Number(q.cx>p.x+p.w/2):(level-p.x)/p.w
+     y=horizontal?(level-p.y)/p.h:Number(q.cy>p.y+p.h/2)
+    }else if(horizontal)y=level
+    else x=level
+    anchor(c,g,p===a,p.node,x,y)
+   }
+  }
+  const bindings=[]
+  function editEdge(c,op){
+   check(model.isEdge(c)&&c.geometry,'请选择可编辑的连线。')
+   let run
+   if(op.op==='route'){
+    const mode=op.mode
+    check(['auto','horizontal','vertical','straight','orthogonal','curved'].includes(mode))
+    run=g=>{
+     if(['auto','horizontal','vertical'].includes(mode))alignEdge(c,g,mode)
+     if(mode!=='orthogonal'&&mode!=='curved')g.points=null
+     const orthogonal=mode==='orthogonal'
+     edgeStyle(c,{edgeStyle:orthogonal?'orthogonalEdgeStyle':'none',noEdgeStyle:orthogonal?0:1,curved:mode==='curved'?1:0})
+    }
+   }else if(op.op==='endpoint'){
+    check(['source','target'].includes(op.end))
+    const source=op.end==='source',node=op.node===null?null:get(op.node)
+    const x=coord(op.x),y=coord(op.y)
+    if(node){
+     check(node.vertex&&!model.isAncestor(c,node)&&x>=0&&x<=1&&y>=0&&y<=1&&graph.isCellConnectable(node),'请选择可连接的图形和图形内的锚点。')
+     bindings.push(node)
+    }
+    run=()=>{
+     const old=model.getTerminal(c,source)
+     if(old!==node){
+      check(!old||graph.isCellDisconnectable(c,old,source),'该端点禁止断开。')
+      check(node||graph.allowDanglingEdges,'当前画布不允许自由端点。')
+      check(!node||node!==model.getTerminal(c,!source),'不能把连线的两端接到同一图形。')
+      model.setTerminal(c,node,source)
+     }
+     // Changing the terminal may also reparent the edge and translate its geometry.
+     const g=model.getGeometry(c).clone()
+     anchor(c,g,source,node,x,y)
+     return g
+    }
+   }else if(op.op==='waypoints'){
+    check(Array.isArray(op.points)&&op.points.length<=256,'每条连线最多支持 256 个折点。')
+    const points=op.points.map(p=>new mxPoint(coord(p.x),coord(p.y)))
+    run=g=>{g.points=points.length?points:null}
+   }else{
+    const dx=coord(op.dx),dy=coord(op.dy)
+    run=g=>{g.offset=new mxPoint(coord((g.offset?.x||0)+dx),coord((g.offset?.y||0)+dy))}
+   }
+   jobs.push(()=>{const g=model.getGeometry(c).clone();model.setGeometry(c,run(g)||g)})
+  }
   const parent=graph.getDefaultParent()
   for(const op of patch){
    const id=op.id
+   if(op.op==='icon'||op.op==='replaceIcon'){
+    check(typeof op.data==='string'&&op.data.length<2200000&&/^data:image\/(?:svg\+xml|png|jpeg),[A-Za-z0-9+/]+=*$/u.test(op.data),'图标内容无效，请重新导入。')
+    const name=/^[a-z0-9-]+:[a-z0-9-]+$/.test(op.asset)?op.asset:'embedded'
+    if(op.op==='icon'){
+     check(parent&&!graph.isCellLocked(parent),'当前图层已锁定。')
+     const c=graph.createVertex(parent,null,'',coord(op.x),coord(op.y),size(op.width),size(op.height),
+      'shape=image;html=0;imageAspect=1;verticalLabelPosition=bottom;verticalAlign=top;codexIcon='+name+';image='+op.data+';')
+     register(id,c);jobs.push(()=>graph.addCell(c,parent))
+    }else{
+     const c=get(id)
+     check(c.vertex&&graph.getCellStyle(c).shape==='image','请选择图片或图标进行替换。')
+     jobs.push(()=>{graph.setCellStyles('image',op.data,[c]);graph.setCellStyles('codexIcon',name,[c])})
+    }
+    continue
+   }
    if(op.op==='add'||op.op==='connect'){
     check(parent&&!graph.isCellLocked(parent),'当前图层已锁定。')
     const v=text(op.text)
@@ -258,6 +408,8 @@ function drawioAction(action,scope,expected,patch,expectedInstance,allowEmpty,vi
     if(move){coord(op.dx);coord(op.dy);check(!c.geometry.relative&&graph.isCellMovable(c),'请移动外层模块，不要移动固定锚点。')}
     else{size(op.width);size(op.height);check(graph.isCellResizable(c),'图形不可缩放。')}
     jobs.push(()=>{const g=model.getGeometry(c).clone();if(move){g.x+=op.dx;g.y+=op.dy}else{g.width=op.width;g.height=op.height}model.setGeometry(c,g)})
+   }else if(['route','endpoint','waypoints','edgeLabel'].includes(op.op)){
+    editEdge(c,op)
    }else if(op.op==='style'){
     const k=op.key,v=text(op.value);check(Object.hasOwn(allowed,k))
     check(k.endsWith('Color')?/^(#[0-9a-f]{6}|none)$/i.test(v):k==='align'?/^(left|center|right)$/.test(v):k==='fontStyle'?/^[0-9]$/.test(v):k==='fontSize'?/^\d{1,3}$/.test(v)&&+v>=6&&+v<=160:k==='strokeWidth'?/^\d{1,2}(\.\d{1,2})?$/.test(v)&&+v<=25:/^[01]$/.test(v))
@@ -271,11 +423,16 @@ function drawioAction(action,scope,expected,patch,expectedInstance,allowEmpty,vi
   }
   for(const c of removed)for(let i=0;i<model.getEdgeCount(c);i++)check(removed.has(model.getEdgeAt(c,i)),'删除将影响其他连线。请同时选中相关连线并明确要求删除。')
   for(const op of patch)if(op.op==='connect')check(!removed.has(known.get(op.source))&&!removed.has(known.get(op.target)))
+  for(const node of bindings)check(!removed.has(node),'不能将连线绑定到待删除的图形。')
   check(!model.updateLevel,'请先完成画布上的其他操作。')
   model.beginUpdate()
   const changes=model.currentEdit.changes,start=changes.length
   try{jobs.forEach(job=>job())}
-  catch(e){for(let i=changes.length-1;i>=start;i--)changes[i].execute();changes.length=start;throw Error('编辑失败，已回退本批修改。')}
+  catch(e){
+   for(let i=changes.length-1;i>=start;i--)changes[i].execute()
+   changes.length=start
+   throw Error((e instanceof EditError?e.message:'编辑失败。')+'已回退本批修改。')
+  }
   finally{model.endUpdate()}
   graph.refresh()
   return {applied:jobs.length}

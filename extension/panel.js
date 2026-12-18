@@ -2,7 +2,25 @@
 // Keep the original dock layout as the anchor. Offsets belong to this tab only.
 function bindPanelDrag(root){
  const header=root.querySelector('header'),host=root.host
- let drag=null,position=null
+ const surface=header.parentElement,fold=root.getElementById('foldDock'),feed=root.getElementById('feed')
+ const defaults={width:host.style.width,height:host.style.height,boxSizing:host.style.boxSizing}
+ const sizeKey='panelSize',minWidth=350,minHeight=460
+ let drag=null,position=null,size=null,touched=false
+ let folded=false,followFeed=false
+ function setFolded(value){
+  if(value===folded)return
+  if(value)followFeed=feed.scrollHeight-feed.scrollTop-feed.clientHeight<3
+  folded=value
+  // Cap the visible height without overwriting the stored expanded dimensions.
+  host.style.maxHeight=folded?'48px':''
+  surface.classList.toggle('folded',folded)
+  fold.setAttribute('aria-expanded',String(!folded))
+  fold.title=folded?'展开面板':'折叠面板'
+  fold.setAttribute('aria-label',fold.title)
+  fit()
+  if(!folded&&followFeed)feed.scrollTop=feed.scrollHeight
+ }
+ fold.onclick=()=>setFolded(!folded)
  function place(x,y){
   const box=host.getBoundingClientRect()
   if(!box.width)return
@@ -13,31 +31,80 @@ function bindPanelDrag(root){
   host.style.transform='translate('+dx+'px,'+dy+'px)'
  }
  function reset(){
-  position=null;host.style.removeProperty('transform')
+  setFolded(false)
+  touched=true;position=size=null
+  Object.assign(host.style,defaults);host.style.removeProperty('transform')
+  chrome.storage.local.remove(sizeKey).catch(()=>{})
  }
- function fit(){if(position)place(position.left,position.top)}
- header.addEventListener('pointerdown',e=>{
-  if(!e.isTrusted||!e.isPrimary||e.button!==0||e.target.closest('button'))return
-  const box=host.getBoundingClientRect()
-  header.setPointerCapture(e.pointerId)
-  drag={id:e.pointerId,x:e.clientX-box.left,y:e.clientY-box.top}
-  header.classList.add('dragging')
- })
- header.addEventListener('pointermove',e=>{
-  if(drag?.id!==e.pointerId)return
-  e.stopPropagation()
-  place(e.clientX-drag.x,e.clientY-drag.y)
- })
- function release(e){
-  if(drag?.id!==e.pointerId)return
-  drag=null;header.classList.remove('dragging')
+ function fit(left=position?.left,top=position?.top){
+  if(size){
+   host.style.boxSizing='border-box'
+   host.style.width=Math.min(size.width,innerWidth-16)+'px'
+   host.style.height=Math.min(size.height,innerHeight-16)+'px'
+   if(left==null){
+    const box=host.getBoundingClientRect()
+    left=box.left;top=box.top
+   }
+  }
+  if(left!=null)place(left,top)
  }
- for(const type of ['pointerup','pointercancel','lostpointercapture'])header.addEventListener(type,release)
+ chrome.storage.local.get(sizeKey).then(data=>{
+  const saved=data[sizeKey]
+  if(touched||!Number.isFinite(saved?.width)||!Number.isFinite(saved.height))return
+  size={width:Math.max(minWidth,saved.width),height:Math.max(minHeight,saved.height)}
+  fit()
+ }).catch(()=>{})
+ function resize(box,edge,dx,dy){
+  const west=edge.includes('w'),north=edge.includes('n')
+  let {width,height}=box
+  if(west||edge.includes('e'))width=Math.min((west?box.right:innerWidth-box.left)-8,Math.max(minWidth,width+(west?-dx:dx)))
+  if(north||edge.includes('s'))height=Math.min((north?box.bottom:innerHeight-box.top)-8,Math.max(minHeight,height+(north?-dy:dy)))
+  size={width,height}
+  fit(west?box.right-width:box.left,north?box.bottom-height:box.top)
+ }
+ function saveSize(){chrome.storage.local.set({[sizeKey]:size}).catch(()=>{})}
+ function bindHandle(handle,edge){
+  handle.addEventListener('pointerdown',e=>{
+   if(drag||!e.isTrusted||!e.isPrimary||e.button!==0||e.target.closest('button'))return
+   touched=true
+   handle.setPointerCapture(e.pointerId)
+   drag={id:e.pointerId,x:e.clientX,y:e.clientY,box:host.getBoundingClientRect()}
+   handle.classList.add('dragging')
+  })
+  handle.addEventListener('pointermove',e=>{
+   if(drag?.id!==e.pointerId)return
+   e.stopPropagation()
+   const dx=e.clientX-drag.x,dy=e.clientY-drag.y
+   if(edge)resize(drag.box,edge,dx,dy)
+   else place(drag.box.left+dx,drag.box.top+dy)
+  })
+  function release(e){
+   if(drag?.id!==e.pointerId)return
+   drag=null;handle.classList.remove('dragging')
+   if(edge&&size)saveSize()
+  }
+  for(const type of ['pointerup','pointercancel','lostpointercapture'])handle.addEventListener(type,release)
+ }
+ bindHandle(header,'')
+ for(const edge of ['n','s','w','e','nw','ne','sw','se']){
+  const handle=document.createElement('div')
+  handle.className='resize';handle.dataset.edge=edge
+  handle.title='拖动调整面板大小'
+  root.append(handle);bindHandle(handle,edge)
+ }
  header.addEventListener('dblclick',e=>{if(!e.target.closest('button'))reset()})
  header.addEventListener('keydown',e=>{
-  if(e.target!==header||e.altKey||e.ctrlKey||e.metaKey)return
+  if(e.target!==header||e.ctrlKey||e.metaKey)return
   const step=e.shiftKey?64:16,box=host.getBoundingClientRect()
-  if(e.key==='Home')reset()
+  if(e.altKey){
+   const edge={ArrowLeft:'w',ArrowRight:'w',ArrowUp:'n',ArrowDown:'n'}[e.key]
+   if(!edge)return
+   if(folded){e.preventDefault();return}
+   touched=true
+   const delta=['ArrowLeft','ArrowUp'].includes(e.key)?-step:step
+   resize(box,edge,delta,delta);saveSize()
+  }
+  else if(e.key==='Home')reset()
   else if(e.key==='ArrowLeft')place(box.left-step,box.top)
   else if(e.key==='ArrowRight')place(box.left+step,box.top)
   else if(e.key==='ArrowUp')place(box.left,box.top-step)
@@ -45,14 +112,98 @@ function bindPanelDrag(root){
   else return
   e.preventDefault()
  })
- window.addEventListener('resize',fit)
- return fit
+ window.addEventListener('resize',()=>fit())
+ return ()=>{if(folded)setFolded(false);else fit()}
 }
-// Re-encode pixels locally. No filenames, EXIF or original file bytes go to the host.
+// Rebuild static vectors in a detached XML document. Never insert raw markup.
+function staticIconSvg(source,color='original'){
+ const fail=()=>{throw Error('请使用不含脚本、外链或嵌入图片的静态 SVG，或改用 PNG。')}
+ if(typeof source!=='string'||source.length>262144||/<!DOCTYPE|<!ENTITY|<\?xml-stylesheet/i.test(source))fail()
+ const root=new DOMParser().parseFromString(source,'image/svg+xml').documentElement
+ if(root.localName!=='svg'||root.querySelector('parsererror')||root.querySelectorAll('*').length>4000)fail()
+ const ns='http://www.w3.org/2000/svg',doc=document.implementation.createDocument(ns,'svg')
+ const tags=new Set('svg g defs linearGradient radialGradient stop clipPath mask path rect circle ellipse line polyline polygon text tspan'.split(' '))
+ const attrs=new Set('viewBox preserveAspectRatio d x y dx dy x1 y1 x2 y2 cx cy r rx ry fx fy width height points transform opacity fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-linejoin stroke-linecap stroke-dasharray stroke-dashoffset stroke-miterlimit clip-path clip-rule mask id gradientUnits gradientTransform offset stop-color stop-opacity font-size font-family font-weight text-anchor dominant-baseline'.split(' '))
+ function copy(src,dst,depth){
+  if(depth>40||!tags.has(src.localName))fail()
+  function set(key,value){
+   if(!attrs.has(key))return
+   if(/[\\<>]|\/\*|@import/i.test(value)||(/url\s*\(/i.test(value)&&!/^url\(#[\w.-]+\)$/.test(value)))fail()
+   dst.setAttribute(key,value.replace(/currentColor/gi,color==='original'?'#172b45':color))
+  }
+  for(const a of src.attributes){
+   if(/^on/i.test(a.name)||a.localName==='href')fail()
+   if(a.name==='style'){
+    for(const rule of a.value.split(';')){
+     const i=rule.indexOf(':')
+     if(i>0)set(rule.slice(0,i).trim(),rule.slice(i+1).trim())
+    }
+   }else set(a.name,a.value)
+  }
+  for(const n of src.childNodes){
+   if(n.nodeType===3&&['text','tspan'].includes(src.localName))dst.append(doc.createTextNode(n.data))
+   if(n.nodeType!==1||['title','desc','metadata'].includes(n.localName))continue
+   const child=doc.createElementNS(ns,n.localName)
+   copy(n,child,depth+1);dst.append(child)
+  }
+ }
+ const svg=doc.documentElement
+ copy(root,svg,0)
+ if(!svg.hasAttribute('viewBox'))svg.setAttribute('viewBox','0 0 '+parseFloat(svg.getAttribute('width'))+' '+parseFloat(svg.getAttribute('height')))
+ const v=svg.getAttribute('viewBox').trim().split(/[\s,]+/).map(Number)
+ if(v.length!==4||!v.every(Number.isFinite)||v[2]<=0||v[3]<=0||!svg.querySelector('path,rect,circle,ellipse,line,polyline,polygon,text'))fail()
+ const scale=1024/Math.max(v[2],v[3])
+ svg.setAttribute('width',Math.max(1,Math.round(v[2]*scale)))
+ svg.setAttribute('height',Math.max(1,Math.round(v[3]*scale)))
+ const bytes=new TextEncoder().encode(new XMLSerializer().serializeToString(doc))
+ let binary=''
+ for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192))
+ return 'data:image/svg+xml,'+btoa(binary)
+}
+function iconTitle(asset){
+ if(typeof asset!=='string')return '图标'
+ if(asset.startsWith('attachment:'))return '附件 '+asset.slice(11)
+ return asset.trim().startsWith('<')?'自绘 SVG':asset.slice(0,150)
+}
+async function prepareIcons(ops,refs){
+ const cache=new Map()
+ async function load(asset,color){
+  if(typeof asset!=='string'||!/^(original|#[0-9a-fA-F]{6})$/.test(color))throw Error('图标格式无效。')
+  if(/^attachment:[1-4]$/.test(asset)){
+   const ref=refs?.[Number(asset.slice(11))-1]
+   if(!ref)throw Error('找不到指定的图片，请重新附上图片。')
+   return ref
+  }
+  if(asset.trim().startsWith('<'))return staticIconSvg(asset,color)
+  const result=await chrome.runtime.sendMessage({type:'icon',asset,color})
+  if(!result?.svg)throw Error(result?.error||'图标获取失败。')
+  return staticIconSvg(result.svg,color)
+ }
+ const prepared=[]
+ let total=0
+ for(const op of ops){
+  if(!['icon','replaceIcon'].includes(op.op)){prepared.push(op);continue}
+  const key=op.color+'|'+op.asset
+  if(!cache.has(key))cache.set(key,await load(op.asset,op.color))
+  const data=cache.get(key)
+  total+=data.length
+  if(total>10000000)throw Error('图标总大小过大，请分批添加。')
+  prepared.push({...op,asset:op.asset.startsWith('attachment:')?'embedded':op.asset,data})
+ }
+ return prepared
+}
+// Only pixels are sent for visual context. Keep sanitized vectors locally for insertion.
 async function prepareReference(file){
- if(!['image/png','image/jpeg','image/webp'].includes(file.type))throw Error('请选择 PNG、JPG 或 WebP 图片。')
+ const vector=file.type==='image/svg+xml'||/\.svg$/i.test(file.name)
+ if(!vector&&!['image/png','image/jpeg','image/webp'].includes(file.type))throw Error('请选择 SVG、PNG、JPG 或 WebP 图片。')
  if(file.size>20*1024*1024)throw Error('单张图片请控制在 20 MB 以内。')
- const bitmap=await createImageBitmap(file).catch(()=>{throw Error('无法读取图片，请换一张重试。')})
+ let bitmap,svg
+ if(vector){
+  if(file.size>262144)throw Error('请使用 256 KB 以内的 SVG 图标。')
+  svg=staticIconSvg(await file.text())
+  bitmap=new Image();bitmap.src=svg.replace('svg+xml,','svg+xml;base64,')
+  await bitmap.decode().catch(()=>{throw Error('无法读取 SVG，请检查图片内容。')})
+ }else bitmap=await createImageBitmap(file).catch(()=>{throw Error('无法读取图片，请换一张重试。')})
  try{
   const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d')
   const thumb=document.createElement('canvas')
@@ -75,8 +226,8 @@ async function prepareReference(file){
    }
   }
   if(!data||data.length>2097152)throw Error('图片过大，请裁剪后重试。')
-  return {data,thumb}
- }finally{bitmap.close()}
+  return {data,thumb,svg}
+ }finally{bitmap.close?.()}
 }
 // Rasterize off screen at export resolution. Keep SVG and raster data out of
 // persisted history, drafts, model instructions and the page's visible DOM.
@@ -242,7 +393,10 @@ function say(t,kind='note'){
  $('welcome').hidden=true
  const d=document.createElement('div');d.className='bubble '+kind;d.textContent=t;feed.insertBefore(d,thinking);feed.scrollTop=feed.scrollHeight;return d
 }
-function warn(msg=''){$('message').textContent=msg;$('message').hidden=!msg}
+function showFoldStatus(){
+ $('foldStatus').textContent=!$('message').hidden?'有提示':working?'处理中…':pending?'待确认':''
+}
+function warn(msg=''){$('message').textContent=msg;$('message').hidden=!msg;showFoldStatus()}
 let ready=false
 function connection(ok,label){
  ready=ok
@@ -287,7 +441,11 @@ function connect(){
   if(m.cancelled)return
   if(!working||!current)return
   if(m.error){warn(m.error);restoreDraft();return}
-  const ctx=current;queuedPhotos=[];queuedText='';current=null;setBusy(false)
+  const ctx=current
+  if(m.changes?.some(o=>['icon','replaceIcon'].includes(o.op)&&o.asset?.startsWith('attachment:'))){
+   ctx.iconRefs=queuedPhotos.map(p=>p.svg||'data:image/'+(p.data.startsWith('/9j/')?'jpeg':'png')+','+p.data)
+  }
+  queuedPhotos=[];queuedText='';current=null;setBusy(false)
   say(m.reply,'answer')
   if(m.changes?.length&&ctx.mode==='edit')review(ctx,m)
   else remember(ctx,m.reply,'无改动')
@@ -435,7 +593,7 @@ function bindApproval(){
   if(!preferenceVersion)showApproval(data[key])
  }).catch(()=>{})
 }
-const nonDeleting=new Set(['rename','move','resize','style','add','connect'])
+const nonDeleting=new Set(['rename','move','resize','style','add','icon','replaceIcon','connect','route','waypoints','edgeLabel','endpoint'])
 function permitsAuto(policy,changes){
  return policy==='auto'||(policy==='smart'&&changes.every(o=>nonDeleting.has(o.op)))
 }
@@ -463,6 +621,7 @@ function showActivity(on){
 function setBusy(on){
  if(working!==on)showActivity(on)
  working=on
+ showFoldStatus()
  visual.disabled=on||!!pending
  showOptionsState()
  send.textContent=on?'停止':'发送 ↑';send.classList.toggle('stop',on)
@@ -474,7 +633,7 @@ function setBusy(on){
 }
 async function canvas(action,ctx,ops,visual=false){
  const {revision,identity}=ctx
- const result=await chrome.runtime.sendMessage({type:'canvas',action,scope:ctx.scope,revision,identity,instance:ctx.instance,ops,allowEmpty:!!ctx.imageCount,visual})
+ const result=await chrome.runtime.sendMessage({type:'canvas',action,scope:ctx.scope,revision,identity,instance:ctx.instance,ops,allowEmpty:true,visual})
  if(!result||result.error)throw Error(result?.error||'无法读取画布，请刷新绘图页。')
  return result
 }
@@ -492,6 +651,13 @@ function review(ctx,m,restored=false){
   const li=document.createElement('li')
   const name=label(o.id)
   const texts={rename:name+' → '+o.text,move:name+' · 位移 ('+o.dx+', '+o.dy+')',resize:name+' · 尺寸 '+o.width+' × '+o.height,style:name+' · '+keys[o.key]+' → '+o.value,add:'新增「'+o.text+'」 ('+o.x+', '+o.y+')',connect:'连接 '+label(o.source)+' → '+label(o.target)+(o.text?' · '+o.text:''),remove:'删除「'+name+'」及其子项'}
+  const routes={auto:'自动拉直',horizontal:'水平拉直',vertical:'竖直拉直',straight:'直连',orthogonal:'正交折线',curved:'曲线'}
+  if(o.op==='icon')texts.icon='新增图标 '+iconTitle(o.asset)+' · '+o.width+' × '+o.height
+  if(o.op==='replaceIcon')texts.replaceIcon=name+' · 替换为 '+iconTitle(o.asset)
+  if(o.op==='route')texts.route=name+' · '+routes[o.mode]
+  if(o.op==='endpoint')texts.endpoint=name+' · '+(o.end==='source'?'起点':'终点')+' → '+(o.node===null?'自由端点':label(o.node))+' ('+o.x+', '+o.y+')'
+  if(o.op==='waypoints')texts.waypoints=name+' · '+(o.points?.length?'设置 '+o.points.length+' 个折点':'清除折点')
+  if(o.op==='edgeLabel')texts.edgeLabel=name+' · 移动连线文字 ('+o.dx+', '+o.dy+')'
   li.textContent=texts[o.op]||'未知修改';ol.append(li)
   if(o.op==='add'||o.op==='rename')labels.set(o.id,o.text)
  }
@@ -521,12 +687,17 @@ function review(ctx,m,restored=false){
   committing=true;discard.disabled=apply.disabled=$('reset').disabled=true;warn()
   if(automatic)$('hint').textContent='正在核对画布…'
   try{
+   if(m.changes.some(o=>o.op==='icon'||o.op==='replaceIcon'))apply.textContent='正在准备图标…'
+   const ops=await prepareIcons(m.changes,ctx.iconRefs)
+   if(pending!==panel||active?.instance!==ctx.instance)throw Error('文件已切换，请重新发送。')
    const now=await canvas('read',ctx)
    if(now.revision!==ctx.revision||now.identity!==ctx.identity)throw Error('画布、文件或选区已变化。请恢复原选区或重新发送。')
    if(automatic&&!permitsAuto(approval,m.changes))throw Error('确认方式已变更，请核对这批修改。')
-   const result=await canvas('apply',ctx,m.changes)
+   const result=await canvas('apply',ctx,ops)
    finish((automatic?'已自动应用 ':'已应用 ')+result.applied+' 项。回到画布按 Ctrl + Z 撤销，Ctrl + S 保存。')
   }catch(e){
+   if(pending!==panel)return
+   apply.textContent='应用到画布'
    panel.hidden=false;setBusy(false)
    warn(automatic?'自动应用已暂停。'+e.message:e.message)
    feed.scrollTop=feed.scrollHeight

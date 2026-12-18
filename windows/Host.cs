@@ -12,7 +12,7 @@ internal static class Host {
     const int InputLimit=11600000;
     static readonly Regex ModelId=new Regex(@"\A[A-Za-z0-9][A-Za-z0-9._-]{0,95}\z");
     static readonly Regex Effort=new Regex(@"\A(none|minimal|low|medium|high|xhigh|max|ultra|persistent)\z");
-    const string Exec="exec --skip-git-repo-check --ephemeral --sandbox read-only -c features.shell_tool=false -c mcp_servers.cua_repl.enabled=false -c mcp_servers.node_repl.enabled=false -c mcp_servers.cannlab.enabled=false --json --output-schema schema.json -";
+    const string Exec="exec --skip-git-repo-check --ephemeral --sandbox read-only -c features.shell_tool=true -c web_search=live -c mcp_servers.cua_repl.enabled=false -c mcp_servers.node_repl.enabled=false -c mcp_servers.cannlab.enabled=false --json --output-schema schema.json -";
     static readonly object Gate=new object();
     static BinaryWriter output;
     static Process active;

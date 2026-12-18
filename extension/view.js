@@ -46,6 +46,42 @@ function renderCodexPanel(root){
  `)
  const activityStyle=new CSSStyleSheet()
  activityStyle.replaceSync(`
+  .surface{container-type:size}
+  @container (max-height:600px){
+   .foot{display:none}
+   header{padding-top:8px}
+   #welcome{margin:0}
+   #approval,.tools{margin-bottom:5px}
+   #composer{padding-top:6px}
+   textarea{height:55px;max-height:20cqh}
+   .photo{max-width:42px}
+  }
+  @container (max-width:370px){.tools{flex-wrap:wrap;gap:4px}}
+  .resize{position:absolute;touch-action:none;user-select:none;width:16px;height:16px}
+  .resize[data-edge*=n]{top:0}
+  .resize[data-edge*=s]{bottom:0}
+  .resize[data-edge*=w]{left:0}
+  .resize[data-edge*=e]{right:0}
+  .resize:is([data-edge=n],[data-edge=s]){left:16px;right:16px;width:auto;height:6px;cursor:ns-resize}
+  .resize:is([data-edge=w],[data-edge=e]){top:16px;bottom:16px;height:auto;width:5px;cursor:ew-resize}
+  .resize:is([data-edge=ne],[data-edge=sw]){cursor:nesw-resize}
+  .resize:is([data-edge=nw],[data-edge=se]){cursor:nwse-resize}
+  .resize[data-edge=sw]::before{content:"";position:absolute;inset:0;opacity:.65;
+   background:linear-gradient(45deg,transparent 38%,#57789f 38% 44%,transparent 44% 54%,#57789f 54% 60%,transparent 60%)}
+  .resize:is(:hover,.dragging){background-color:#3370bc30}
+  #foldDock{display:grid;place-items:center;border:0;background:#eef2f7;color:#28405c;width:28px;height:28px;padding:0}
+  #foldDock:hover{background:#d8e4f5}
+  #foldDock::before{content:"";width:8px;height:8px;border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(2px) rotate(225deg)}
+  #foldDock[aria-expanded=false]::before{transform:translateY(-2px) rotate(45deg)}
+  .surface.folded>:not(header),.surface.folded~.resize,.folded #reset{display:none!important}
+  .folded header{height:100%;padding-block:0}
+  #foldStatus{display:none;color:var(--blue);font-size:12px;white-space:nowrap}
+  .folded #foldStatus:not(:empty){display:inline}
+  @container (max-width:330px){
+   header{padding-inline:9px}
+   header .brand{gap:5px;font-size:15px}
+   header .mark{display:none}
+  }
   header{cursor:grab;touch-action:none;user-select:none}
   header.dragging{cursor:grabbing}
   header:focus-visible{outline:2px solid #7eacea;outline-offset:-3px}
@@ -81,7 +117,7 @@ function renderCodexPanel(root){
  const template=[
  [
   "header",
-  {"tabindex":"0","title":"拖动面板，双击复位","aria-label":"移动面板，方向键移动，Home 键复位"}
+  {"tabindex":"0","title":"拖动标题栏移动，拖动边框缩放，双击标题栏复位","aria-label":"方向键移动面板，Alt 加方向键调整大小，Home 键复位"}
  ],
  [
   "div",
@@ -120,12 +156,16 @@ function renderCodexPanel(root){
  ],
  "新对话",
  null,
+ ["span",{"id":"foldStatus","role":"status"}],
+ null,
+ ["button",{"id":"foldDock","title":"折叠面板","aria-label":"折叠面板","aria-expanded":"true"}],
+ null,
  [
   "button",
   {
    "id": "hideDock",
-   "title": "收起面板",
-   "aria-label": "收起面板"
+   "title": "隐藏面板",
+   "aria-label": "隐藏面板"
   }
  ],
  "×",
@@ -297,7 +337,7 @@ function renderCodexPanel(root){
  null,
  ["div",{"class":"box"}],
  ["div",{"id":"images","role":"list","aria-label":"本次发送的参考图"}],null,
- ["input",{"id":"picker","type":"file","accept":"image/png,image/jpeg,image/webp","multiple":"","hidden":""}],null,
+ ["input",{"id":"picker","type":"file","accept":"image/png,image/jpeg,image/webp,image/svg+xml,.svg","multiple":"","hidden":""}],null,
  [
   "textarea",
   {
@@ -348,7 +388,7 @@ function renderCodexPanel(root){
    "class": "foot"
   }
  ],
- "发送时会提交所附图片、范围内的图形信息和对话上下文。应用后按 Ctrl + S 保存。",
+ "发送时会提交附图、范围内的图形和对话。可联网搜索、只读参考本机文件。应用后按 Ctrl + S 保存。",
  null,
  null
 ]

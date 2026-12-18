@@ -208,6 +208,84 @@
           {
             "type": "object",
             "properties": {
+              "op": {"type": "string", "enum": ["icon"]},
+              "id": {"type": "string"},
+              "asset": {"type": "string"},
+              "color": {"type": "string"},
+              "x": {"type": "number"},
+              "y": {"type": "number"},
+              "width": {"type": "number"},
+              "height": {"type": "number"}
+            },
+            "required": ["op", "id", "asset", "color", "x", "y", "width", "height"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {"type": "string", "enum": ["replaceIcon"]},
+              "id": {"type": "string"},
+              "asset": {"type": "string"},
+              "color": {"type": "string"}
+            },
+            "required": ["op", "id", "asset", "color"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {"type": "string", "enum": ["route"]},
+              "id": {"type": "string"},
+              "mode": {"type": "string", "enum": ["auto", "horizontal", "vertical", "straight", "orthogonal", "curved"]}
+            },
+            "required": ["op", "id", "mode"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {"type": "string", "enum": ["endpoint"]},
+              "id": {"type": "string"},
+              "end": {"type": "string", "enum": ["source", "target"]},
+              "node": {"type": ["string", "null"]},
+              "x": {"type": "number"},
+              "y": {"type": "number"}
+            },
+            "required": ["op", "id", "end", "node", "x", "y"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {"type": "string", "enum": ["waypoints"]},
+              "id": {"type": "string"},
+              "points": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {"x": {"type": "number"}, "y": {"type": "number"}},
+                  "required": ["x", "y"],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": ["op", "id", "points"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {"type": "string", "enum": ["edgeLabel"]},
+              "id": {"type": "string"},
+              "dx": {"type": "number"},
+              "dy": {"type": "number"}
+            },
+            "required": ["op", "id", "dx", "dy"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
               "op": {
                 "type": "string",
                 "enum": [

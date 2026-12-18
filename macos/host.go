@@ -194,7 +194,7 @@ func (c config) query(ctx context.Context, dir string, m request) any {
 			args = append(args, "--image", path)
 		}
 	}
-	args = append(args, "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "-c", "features.shell_tool=false", "-c", "mcp_servers.cua_repl.enabled=false", "-c", "mcp_servers.node_repl.enabled=false", "-c", "mcp_servers.cannlab.enabled=false", "--json", "--output-schema", "schema.json", "-")
+	args = append(args, "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "-c", "features.shell_tool=true", "-c", "web_search=live", "-c", "mcp_servers.cua_repl.enabled=false", "-c", "mcp_servers.node_repl.enabled=false", "-c", "mcp_servers.cannlab.enabled=false", "--json", "--output-schema", "schema.json", "-")
 	cmd := c.command(ctx, dir, args...)
 	cmd.Stdin = io.MultiReader(bytes.NewReader(instructions), strings.NewReader("\n"), bytes.NewReader(data))
 	out, problem := &limited{max: 4000000}, &limited{max: 16384}
