@@ -6,6 +6,35 @@ function renderCodexPanel(root){
  const approvalStyle=new CSSStyleSheet()
  approvalStyle.replaceSync(`
   #approval{margin:0 0 10px}
+  .tools #scope{min-width:0;max-width:40%;padding-inline:5px}
+  #visual{display:flex;align-items:center;gap:5px;font-size:12px;white-space:nowrap;padding:5px 7px;color:#506580}
+  #visual i{background:#98a7b8;border-radius:9px;width:24px;height:14px;padding:2px}
+  #visual i:before{content:"";display:block;width:10px;height:10px;background:white;border-radius:50%}
+  #visual[aria-checked=true]{background:#edf5ff;color:var(--blue);border-color:#b7d0f0}
+  #visual[aria-checked=true] i{background:var(--blue)}
+  #visual[aria-checked=true] i:before{transform:translateX(10px)}
+  @media(max-width:370px){.tools{flex-wrap:wrap;gap:4px}}
+  .box.drop{background:#f0f6ff;outline:2px dashed #346bb3}
+  .actions #attach{display:flex;align-items:center;gap:4px;padding:5px 8px;color:var(--blue);white-space:nowrap}
+  .actions{gap:5px}
+  #inference{display:flex;gap:2px;min-width:0;flex:1}
+  #inference select{font-size:12px;min-width:0;padding:5px 0;color:#374e6a;border-color:transparent;text-overflow:ellipsis}
+  #model{flex:1.4}
+  #effort{flex:1}
+  #customModel{width:100%;border:1px solid var(--line);border-radius:6px;padding:5px 8px;margin-top:6px;font:inherit;font-size:13px}
+  #inference:not([hidden])~#hint{display:none}
+  .actions #send{padding:6px 11px;white-space:nowrap}
+  #attach::before{content:"+";font:19px/1 "Segoe UI",sans-serif}
+  .actions #hint,.actions #elapsed{margin-right:auto;white-space:nowrap}
+  #images{display:flex;gap:9px;margin:2px 0 9px;align-items:center}
+  #images:empty{display:none}
+  .photo{position:relative;width:min(58px,21%);aspect-ratio:1.2;display:grid;place-items:center;border:1px solid var(--line);border-radius:8px;background:#f3f6fa}
+  .photo canvas{max-width:100%;max-height:100%;object-fit:contain;border-radius:7px;position:absolute}
+  .photo button{position:absolute;right:-5px;top:-6px;width:20px;height:20px;padding:0;border-radius:50%;font:16px/16px sans-serif;color:#fff;background:#314967;border:1px solid white}
+  .photo button:hover{background:#a62f27}
+  @media(max-height:600px){.photo{max-width:42px}}
+  @media(max-width:360px){.actions #hint{display:none}}
+  .review .more{display:block;width:100%;padding:6px;background:#f4f8ff;border-radius:0}
   #approval .tabs button{flex:1;padding:4px 0;white-space:nowrap}
   #approvalHint{display:block;color:var(--dim);font-size:12px;margin-top:4px}
   #approval[data-mode="auto"] #approvalHint{color:#94440c}
@@ -15,7 +44,35 @@ function renderCodexPanel(root){
   #fileState{color:var(--dim);white-space:nowrap}
   @media(max-height:580px){#approval{margin-bottom:5px}#composer{padding-top:6px}.tools{margin-bottom:5px}}
  `)
- root.adoptedStyleSheets=[style,approvalStyle]
+ const activityStyle=new CSSStyleSheet()
+ activityStyle.replaceSync(`
+  header{cursor:grab;touch-action:none;user-select:none}
+  header.dragging{cursor:grabbing}
+  header:focus-visible{outline:2px solid #7eacea;outline-offset:-3px}
+  header .brand:first-child::before{content:"";width:10px;height:16px;
+    background:radial-gradient(circle,#889db6 1.4px,transparent 1.6px) 0 0/5px 5px}
+  header:hover .brand:first-child::before{background-image:radial-gradient(circle,var(--blue) 1.4px,transparent 1.6px)}
+  #thinking{display:flex;align-items:center;gap:10px;color:var(--blue);font-weight:600;margin:0 0 15px;min-height:26px}
+  .pulse{display:flex;align-items:center;gap:4px;height:20px}
+  .pulse i{width:6px;height:6px;border-radius:50%;background:#3370bc}
+  #elapsed{font-variant-numeric:tabular-nums;color:var(--blue)}
+  #composer.busy{position:relative}
+  #composer.busy::before{content:"";position:absolute;inset:-1px 0 auto;height:2px;pointer-events:none;
+    background:linear-gradient(90deg,transparent,#74b2fb,#2869bb,transparent) no-repeat;
+    background-size:38% 100%;background-position:50% 0}
+  @media(prefers-reduced-motion:no-preference){
+   .pulse i{animation:codex-pulse 1.35s ease-in-out infinite}
+   .pulse i:nth-child(2){animation-delay:.14s}
+   .pulse i:nth-child(3){animation-delay:.28s}
+   #composer.busy::before{animation:codex-sweep 2.6s ease-in-out infinite}
+  }
+  @keyframes codex-pulse{
+   0%,50%,100%{opacity:.4;transform:translateY(1px)}
+   25%{opacity:1;transform:translateY(-3px)}
+  }
+  @keyframes codex-sweep{from{background-position:-62% 0}to{background-position:162% 0}}
+ `)
+ root.adoptedStyleSheets=[style,approvalStyle,activityStyle]
  let node=document.createElement('div')
  node.className='surface'
  node.setAttribute('role','complementary')
@@ -24,7 +81,7 @@ function renderCodexPanel(root){
  const template=[
  [
   "header",
-  {}
+  {"tabindex":"0","title":"拖动面板，双击复位","aria-label":"移动面板，方向键移动，Home 键复位"}
  ],
  [
   "div",
@@ -151,6 +208,12 @@ function renderCodexPanel(root){
  "解释选中模块之间的关系",
  null,
  null,
+ ["div",{"id":"thinking","hidden":""}],
+ ["span",{"class":"pulse","aria-hidden":"true"}],
+ ["i",{}],null,["i",{}],null,["i",{}],null,
+ null,
+ ["span",{"id":"phase"}],null,
+ null,
  null,
  [
   "div",
@@ -198,6 +261,7 @@ function renderCodexPanel(root){
  "提问",
  null,
  null,
+ ["button",{"id":"visual","type":"button","role":"switch","aria-checked":"false","aria-label":"发送时附带所选范围的高清图","title":"发送时自动渲染所选范围，随图形数据一起交给 Codex"}],["i",{"aria-hidden":"true"}],null,"高清图",null,
  [
   "select",
   {
@@ -232,6 +296,8 @@ function renderCodexPanel(root){
  ["span",{"id":"approvalHint","aria-live":"polite"}],"每批修改都需要你确认。",null,
  null,
  ["div",{"class":"box"}],
+ ["div",{"id":"images","role":"list","aria-label":"本次发送的参考图"}],null,
+ ["input",{"id":"picker","type":"file","accept":"image/png,image/jpeg,image/webp","multiple":"","hidden":""}],null,
  [
   "textarea",
   {
@@ -249,6 +315,11 @@ function renderCodexPanel(root){
    "class": "actions"
   }
  ],
+ ["button",{"type":"button","id":"attach","title":"选择图片，也可粘贴或拖入，最多 4 张","aria-label":"添加图片"}],"图片",null,
+ ["div",{"id":"inference","hidden":""}],
+ ["select",{"id":"model","aria-label":"推理模型","title":"推理模型"}],null,
+ ["select",{"id":"effort","aria-label":"推理强度（effort）","title":"推理强度（effort）"}],null,
+ null,
  [
   "span",
   {
@@ -257,16 +328,19 @@ function renderCodexPanel(root){
  ],
  "Ctrl + Enter 发送",
  null,
+ ["span",{"id":"elapsed","role":"timer","hidden":""}],null,
  [
   "button",
   {
    "id": "send",
+   "title": "Ctrl + Enter 发送",
    "class": "primary"
   }
  ],
  "发送 ↑",
  null,
  null,
+ ["input",{"id":"customModel","type":"text","hidden":"","maxlength":"96","aria-label":"自定义模型 ID","placeholder":"输入本机 Codex 支持的模型 ID","autocomplete":"off","spellcheck":"false"}],null,
  null,
  [
   "div",
@@ -274,7 +348,7 @@ function renderCodexPanel(root){
    "class": "foot"
   }
  ],
- "发送时会提交范围内的文字、布局、样式和本页对话上下文。应用后按 Ctrl + S 保存。",
+ "发送时会提交所附图片、范围内的图形信息和对话上下文。应用后按 Ctrl + S 保存。",
  null,
  null
 ]

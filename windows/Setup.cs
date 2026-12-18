@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 using System.Diagnostics;
 using System.Reflection;
 [assembly: AssemblyTitle("Draw.io · Codex 协作")]
-[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyVersion("1.6.1.0")]
 
 internal sealed class Setup : Form {
     static readonly Color Blue=Color.FromArgb(25,77,147), Ink=Color.FromArgb(24,43,67), Muted=Color.FromArgb(72,91,113);
@@ -29,7 +29,7 @@ internal sealed class Setup : Form {
         catch{status.Text="剪贴板暂时不可用，请手动复制。";}
     }
     internal Setup(){
-        Text="Draw.io · Codex 协作   1.5.0";BackColor=Color.White;
+        Text="Draw.io · Codex 协作   1.6.1";BackColor=Color.White;
         AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
         Font=new Font("Microsoft YaHei UI",9.5f);ClientSize=new Size(620,506);
         MaximizeBox=false;FormBorderStyle=FormBorderStyle.FixedDialog;StartPosition=FormStartPosition.CenterScreen;

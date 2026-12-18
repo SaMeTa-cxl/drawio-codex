@@ -102,7 +102,7 @@ internal static class Cli {
         }
     }
     internal static string Json(object value){return new JavaScriptSerializer().Serialize(value);}
-    internal static Dictionary<string,object> Parse(string text){return new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(text);}
+    internal static Dictionary<string,object> Parse(string text){return new JavaScriptSerializer{MaxJsonLength=11600000}.Deserialize<Dictionary<string,object>>(text);}
     internal static string Text(Dictionary<string,object> obj,string key){
         object val;return obj!=null&&obj.TryGetValue(key,out val)?val as string:null;
     }

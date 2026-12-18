@@ -9,7 +9,7 @@ import (
 )
 
 func TestFrames(t *testing.T) {
-	for _, n := range []uint32{0, limit + 1, 10} {
+	for _, n := range []uint32{0, inputLimit + 1, 10} {
 		var b bytes.Buffer
 		binary.Write(&b, binary.LittleEndian, n)
 		in := make(chan request, 1)

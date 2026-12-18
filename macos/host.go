@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -19,13 +21,56 @@ import (
 
 const origin = "chrome-extension://lbkiejjaagdhinokgbjkdcfikoomgjpe/"
 const limit = 640000
+const inputLimit = 11600000
+
+var modelID = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+var effortID = regexp.MustCompile("^(none|minimal|low|medium|high|xhigh|max|ultra|persistent)$")
+
+func models() []obj {
+	result := []obj{}
+	dir := os.Getenv("CODEX_HOME")
+	if dir == "" {
+		dir = filepath.Join(os.Getenv("HOME"), ".codex")
+	}
+	f, err := os.Open(filepath.Join(dir, "models_cache.json"))
+	if err != nil {
+		return result
+	}
+	defer f.Close()
+	var cache struct {
+		Models []struct {
+			Slug, Visibility string
+			Levels           []struct{ Effort string } `json:"supported_reasoning_levels"`
+		}
+	}
+	if json.NewDecoder(io.LimitReader(f, inputLimit)).Decode(&cache) != nil {
+		return result
+	}
+	for _, m := range cache.Models {
+		if m.Visibility != "list" || !modelID.MatchString(m.Slug) {
+			continue
+		}
+		levels := []string{}
+		for _, l := range m.Levels {
+			if effortID.MatchString(l.Effort) {
+				levels = append(levels, l.Effort)
+			}
+		}
+		result = append(result, obj{"slug": m.Slug, "levels": levels})
+	}
+	return result
+}
 
 type config struct {
 	Launcher string
 	Managed  bool
 }
 type request struct {
+	Capabilities              bool
 	Type, Mode, Scope, Prompt string
+	Model, Effort             string
+	Images                    []string
+	DiagramImage              string
 	Cells, History            []json.RawMessage
 }
 type answer struct {
@@ -98,12 +143,59 @@ func (c config) query(ctx context.Context, dir string, m request) any {
 	if m.Scope == "page" {
 		scope = "当前页"
 	}
-	data, err := json.Marshal(obj{"mode": mode, "scope": scope, "diagram": m.Cells, "history": m.History, "request": m.Prompt})
+	data, err := json.Marshal(obj{"mode": mode, "scope": scope, "firstImageIsDiagram": m.DiagramImage != "", "diagram": m.Cells, "history": m.History, "request": m.Prompt})
 	if err != nil {
 		return obj{"error": "请求格式无效。"}
 	}
 	instructions, _ := assets.ReadFile("assets/instructions.txt")
-	cmd := c.command(ctx, dir, "exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "-c", "features.shell_tool=false", "-c", "mcp_servers.cua_repl.enabled=false", "-c", "mcp_servers.node_repl.enabled=false", "-c", "mcp_servers.cannlab.enabled=false", "--json", "--output-schema", "schema.json", "-")
+	args := []string{"exec"}
+	if m.Model != "" {
+		if !modelID.MatchString(m.Model) {
+			return obj{"error": "请选择有效的模型。"}
+		}
+		args = append(args, "--model", m.Model)
+	}
+	if m.Effort != "" {
+		if !effortID.MatchString(m.Effort) {
+			return obj{"error": "请选择有效的推理强度。"}
+		}
+		args = append(args, "-c", "model_reasoning_effort="+m.Effort)
+	}
+	if len(m.Images) > 4 {
+		return obj{"error": "每次最多添加 4 张图片。"}
+	}
+	if m.DiagramImage != "" {
+		m.Images = append([]string{m.DiagramImage}, m.Images...)
+	}
+	if len(m.Images) > 0 {
+		tmp, err := os.MkdirTemp("", "drawio-images-")
+		if err != nil {
+			return obj{"error": "无法创建图片临时目录。"}
+		}
+		defer os.RemoveAll(tmp)
+		for i, encoded := range m.Images {
+			if len(encoded) > 2097152 {
+				return obj{"error": "图片过大，请裁剪后重试。"}
+			}
+			image, err := base64.StdEncoding.DecodeString(encoded)
+			if err != nil || len(image) < 16 {
+				return obj{"error": "图片数据无效。"}
+			}
+			ext := ".png"
+			if bytes.HasPrefix(image, []byte{255, 216, 255}) {
+				ext = ".jpg"
+			} else if !bytes.HasPrefix(image, []byte("\x89PNG\r\n\x1a\n")) {
+				return obj{"error": "图片格式无效。"}
+			}
+			path := filepath.Join(tmp, string(rune('a'+i))+ext)
+			if os.WriteFile(path, image, 0600) != nil {
+				return obj{"error": "无法准备图片，请检查可用空间。"}
+			}
+			args = append(args, "--image", path)
+		}
+	}
+	args = append(args, "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "-c", "features.shell_tool=false", "-c", "mcp_servers.cua_repl.enabled=false", "-c", "mcp_servers.node_repl.enabled=false", "-c", "mcp_servers.cannlab.enabled=false", "--json", "--output-schema", "schema.json", "-")
+	cmd := c.command(ctx, dir, args...)
 	cmd.Stdin = io.MultiReader(bytes.NewReader(instructions), strings.NewReader("\n"), bytes.NewReader(data))
 	out, problem := &limited{max: 4000000}, &limited{max: 16384}
 	cmd.Stdout = out
@@ -162,7 +254,7 @@ func readMessages(r io.Reader, in chan<- request, done <-chan struct{}) {
 	defer close(in)
 	for {
 		var n uint32
-		if binary.Read(r, binary.LittleEndian, &n) != nil || n == 0 || n > limit {
+		if binary.Read(r, binary.LittleEndian, &n) != nil || n == 0 || n > inputLimit {
 			return
 		}
 		buf := make([]byte, n)
@@ -224,6 +316,9 @@ func serve(dir string, r io.Reader, w io.Writer) error {
 				ready = err == nil
 				if ready {
 					reply = obj{"ready": true}
+					if m.Capabilities {
+						reply = obj{"ready": true, "imageInput": true, "diagramImage": true, "models": models()}
+					}
 				} else {
 					reply = obj{"error": err.Error()}
 				}

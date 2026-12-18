@@ -18,10 +18,20 @@ const assert=require('node:assert/strict'),open=require('./browser.cjs'),panel=r
      postMessage(m){
       if(m.type==='ping')return receive({ready:true})
       if(m.type==='cancel'){clearTimeout(timer);return receive({cancelled:true})}
+      if(m.prompt==='请求失败')return receive({error:'测试错误'})
+      if(m.prompt.startsWith('批量')){
+       const changes=m.cells.filter(c=>c.id.startsWith('bulk-')).flatMap(c=>[
+        {op:'rename',id:c.id,text:'Label '+c.id.slice(5)},
+        {op:'style',id:c.id,key:'fontSize',value:'14'}
+       ])
+       if(m.prompt==='批量删除')changes.push({op:'remove',id:'test'})
+       if(m.prompt==='批量无效')changes.push({op:'rename',id:'absent',text:'bad'})
+       return receive({reply:'翻译整页',changes})
+      }
       const ren={op:'rename',id:'test',text:'改名成功'}
       const del={op:'remove',id:'test'}
       const changes=m.prompt==='删除'?[del]:m.prompt==='混合'?[ren,del]:[ren,{op:'move',id:'test',dx:10,dy:0}]
-      timer=setTimeout(()=>receive({reply:'测试建议',changes}),m.prompt==='延迟'?1250:20)
+      timer=setTimeout(()=>receive({reply:'测试建议',changes}),m.prompt==='延迟'?1250:m.prompt==='等待测试'?6000:20)
      }}
    }
    chrome.runtime.connectNative=fake
@@ -63,7 +73,22 @@ const assert=require('node:assert/strict'),open=require('./browser.cjs'),panel=r
    await tab.locator('[data-local-codex]').click()
   }
   assert.equal(await policy(),'manual')
+  const idle=()=>d.waitFor('this.querySelector("#thinking").hidden && this.querySelector("#elapsed").hidden && !this.querySelector("#elapsed").textContent && !this.querySelector("#composer.busy")')
+  const thinking=()=>d.waitFor('!!this.querySelector("#thinking:not([hidden])") && this.querySelector("#phase").textContent==="Codex 正在思考"')
+  await send('等待测试');await thinking()
+  assert.equal(await d.evaluate('this.querySelector(".pulse").getAnimations({subtree:true}).length'),3)
+  await d.waitFor('this.querySelector("#elapsed").textContent.includes("00:01")')
+  if(process.env.TEST_SCREENSHOT)await tab.locator('[data-local-codex-panel]').screenshot({path:process.env.TEST_SCREENSHOT})
+  await d.click('#hideDock');await tab.locator('[data-local-codex]').click();await thinking()
+  await tab.emulateMedia({reducedMotion:'reduce'})
+  await d.waitFor('!this.querySelector(".pulse").getAnimations({subtree:true}).length')
+  await d.click('#send');await idle()
+  assert.equal(await d.evaluate('this.querySelector("#input").value'),'等待测试')
+  await tab.emulateMedia({reducedMotion:'no-preference'})
+  await send('请求失败');await d.waitFor('this.querySelector("#message").textContent==="测试错误"');await idle()
+  console.log('PASS activity, timer, reopen, reduced motion, stop and error cleanup')
   await send('修改');await review();assert.deepEqual(await value(),['原名',120])
+  await idle()
   await d.click('.reviewActions .primary');await done();assert.deepEqual(await value(),['改名成功',130]);await undo()
   console.log('PASS manual, single undo')
   await choose('smart');await send('修改');await done();assert.deepEqual(await value(),['改名成功',130]);await undo()
@@ -77,12 +102,48 @@ const assert=require('node:assert/strict'),open=require('./browser.cjs'),panel=r
   assert.deepEqual(await value(),['原名',120])
   console.log('PASS ask never edits, stop')
   await send('延迟')
-  await d.waitFor('this.querySelector("#feed").lastElementChild.textContent.includes("个元素")')
+  await thinking()
   await tab.evaluate(()=>demoGraph.model.setValue(demoGraph.model.getCell('test'),'手动修改'))
   await review();assert.deepEqual(await value(),['手动修改',120])
   assert.match(await d.evaluate('this.querySelector("#message").innerText'),/自动应用已暂停/)
-  await d.click('.reviewActions button')
+  await d.click('.reviewActions button');await done()
   console.log('PASS concurrent manual change kept')
+  await tab.evaluate(()=>{
+   const g=demoGraph
+   g.model.beginUpdate()
+   try{
+    for(let i=0;i<100;i++)g.insertVertex(g.getDefaultParent(),'bulk-'+i,'标签'+i,20+i%10*65,40+Math.floor(i/10)*40,60,32,'fontSize=18;')
+   }finally{g.model.endUpdate()}
+   g.clearSelection()
+  })
+  const checkBulk=async changed=>assert.ok(await tab.evaluate(changed=>{
+   for(let i=0;i<100;i++){
+    const cell=demoGraph.model.getCell('bulk-'+i)
+    if(cell?.value!==(changed?'Label ':'标签')+i||Number(demoGraph.getCellStyle(cell).fontSize)!==(changed?14:18))return false
+   }
+   return true
+  },changed))
+  await d.evaluate('this.querySelector("#scope").value="page"')
+  assert.equal(await d.evaluate('this.querySelector("#scope").value'),'page')
+  await choose('manual');await send('批量翻译');await review()
+  assert.equal(await d.evaluate('this.querySelector(".reviewActions .primary").textContent'),'应用全部 200 项')
+  const rows=()=>d.evaluate('this.querySelectorAll(".review li").length')
+  assert.equal(await rows(),80)
+  await d.click('.review .more');assert.equal(await rows(),160)
+  await d.click('.review .more');assert.equal(await rows(),200)
+  assert.equal(await d.evaluate('this.querySelector(".review .more").offsetHeight'),0)
+  await d.click('.reviewActions .primary');await done();await checkBulk(true)
+  await tab.evaluate(()=>demoGraph.container.focus())
+  await tab.keyboard.press('Control+z');await tab.waitForTimeout(200);await checkBulk(false)
+  console.log('PASS 200 edits, progressive review and one undo')
+  await choose('smart');await send('批量删除');await review()
+  assert.match(await d.evaluate('this.querySelector(".review b").textContent'),/201 .*含删除/)
+  await checkBulk(false);assert.deepEqual(await value(),['手动修改',120]);await d.click('.reviewActions button')
+  await choose('auto');await send('批量无效');await review();await checkBulk(false)
+  assert.match(await d.evaluate('this.querySelector("#message").innerText'),/自动应用已暂停.*不存在/)
+  await d.click('.reviewActions button')
+  await send('批量翻译');await done();await checkBulk(true)
+  console.log('PASS deletion and invalid reference beyond preview, full automatic apply')
   await d.close()
   await tab.reload({waitUntil:'domcontentloaded'});await tab.waitForSelector('.geDiagramContainer')
   d=await show()

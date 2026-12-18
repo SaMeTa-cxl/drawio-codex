@@ -91,7 +91,9 @@ const open=require('./browser.cjs'),panel=require('./shadow.cjs'),assert=require
   await d.click('[data-approval="auto"]')
   await type('迟到回复');await d.click('#send')
   await d.waitFor('this.querySelector("#feed").innerText.includes("迟到回复")')
+  assert.equal(await d.evaluate('this.querySelector("#thinking").hidden'),false)
   await change('B');await t.waitForTimeout(1900)
+  assert.ok(await d.evaluate('this.querySelector("#thinking").hidden && this.querySelector("#elapsed").hidden'))
   assert.equal(await t.evaluate(()=>graphTest.model.getCell('target').value),'原始文字')
   assert.doesNotMatch(await feed(),/迟到回复/)
   const previous=await w.evaluate(async()=>{
