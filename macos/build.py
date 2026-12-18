@@ -17,7 +17,7 @@ for path in [here/'go.mod',*here.glob('*.go')]:
     shutil.copyfile(path,stage/path.name)
 for name in ['schema.json','instructions.txt']:
     shutil.copyfile(root/'host'/name,stage/'assets'/name)
-for name in ['manifest.json','worker.js','panel.js','view.js','menu.js']:
+for name in ['manifest.json','worker.js','panel.js','view.js','menu.js','marked.umd.js','markdown.js']:
     text=(root/'extension'/name).read_text(encoding='utf8')
     text=text.replace("DrawioCodex-Setup.exe","DrawioCodex 安装器").replace("Ctrl + ","⌘ + ")
     assert 'Setup.exe' not in text

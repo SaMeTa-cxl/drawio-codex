@@ -10,7 +10,8 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),open=require('.
     let receive
     return {onMessage:{addListener(fn){receive=fn}},onDisconnect:{addListener(){}},disconnect(){},
      postMessage(m){
-      if(m.type==='ping')receive({ready:true})
+      if(m.type==='ping')return receive({ready:true,visualReview:true})
+      if(m.visualReview)return receive({reply:'VISUAL_OK',changes:[]})
       if(m.type==='ask'){self.snapshot=m.cells;receive({reply:'测试',changes:self.patch})}
      }}
    }
@@ -30,6 +31,13 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),open=require('.
    if(xml){
     const root=mxUtils.parseXml(xml).querySelector('mxGraphModel')
     new mxCodec(root.ownerDocument).decode(root,g.model)
+    // Give already-straight fixtures a bend in the in-memory test copy.
+    const edge=g.model.getCell('assign')
+    if(g.getCellStyle(edge).noEdgeStyle==1){
+     const geo=edge.geometry.clone()
+     geo.points=[new mxPoint(edge.source.geometry.x-40,edge.source.geometry.y+40)]
+     g.model.setGeometry(edge,geo)
+    }
    }else{
     const left=g.insertVertex(p,'agents','A',40,100,200,440)
     const middle=g.insertVertex(p,'planner','B',400,100,250,288)
@@ -53,8 +61,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),open=require('.
   }))
   const submit=async changes=>{
    await worker.evaluate(patch=>{self.patch=patch},changes)
-   await d.click('#input');await t.keyboard.insertText('调整连线');await d.click('#send')
-   await d.waitFor('!!this.querySelector(".review")')
+   await d.click('#input');await t.keyboard.press('Control+a');await t.keyboard.insertText('调整连线');await d.click('#send')
+   await d.waitFor('!!this.querySelector(".review")||!this.querySelector("#message").hidden')
+   if(await d.evaluate('!this.querySelector("#message").hidden'))return
    assert.doesNotMatch(await d.evaluate('this.querySelector(".review").textContent'),/未知修改/)
    await d.click('.reviewActions .primary')
   }
@@ -70,8 +79,8 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),open=require('.
    assert.equal(e.points.length,2)
    assert.equal(e.points[0][1],e.points[1][1],JSON.stringify(e))
    assert.equal(e.text,before[i].text);assert.equal(e.source,before[i].source);assert.equal(e.target,before[i].target)
+   assert.equal(e.style.match(/dashed=[01]/)?.[0],before[i].style.match(/dashed=[01]/)?.[0])
   }
-  assert.match(after[0].style,/dashed=1/)
   await t.evaluate(()=>uiTest.actions.get('undo').funct())
   assert.deepEqual(await state(),before)
   console.log('PASS horizontal alignment, detached ends, labels, dashed style and one undo',fixture?'(local fixture)':'')
@@ -90,12 +99,10 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),open=require('.
   await submit([{op:'edgeLabel',id:'assign',dx:10,dy:1},{op:'route',id:'plan',mode:'vertical'}])
   await d.waitFor('this.querySelector("#message").textContent.includes("公共区间")')
   assert.deepEqual(await state(),edited)
-  await d.click('.reviewActions button')
   await submit([{op:'endpoint',id:'assign',end:'target',node:'validation',x:0,y:.2}])
   await d.waitFor('this.querySelector("#message").textContent.includes("选区外")')
   assert.deepEqual(await state(),edited)
   console.log('PASS rollback and selection boundary')
-  await d.click('.reviewActions button')
   await t.evaluate(()=>{
    const g=graphTest,p=g.getDefaultParent()
    const a=g.insertVertex(p,'upper','A',80,120,110,80)

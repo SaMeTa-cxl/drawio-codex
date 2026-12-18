@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Draw.io · Codex 协作",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "description": "选中画布上的模块，向本机 Codex 提问或提出修改。支持手动确认、智能确认和完全自动应用。",
   "permissions": [
     "nativeMessaging",
@@ -24,6 +24,8 @@
         "https://app.diagrams.net/*"
       ],
       "js": [
+        "marked.umd.js",
+        "markdown.js",
         "view.js",
         "panel.js",
         "menu.js"

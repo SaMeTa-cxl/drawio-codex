@@ -92,6 +92,38 @@ function renderCodexPanel(root){
   .pulse{display:flex;align-items:center;gap:4px;height:20px}
   .pulse i{width:6px;height:6px;border-radius:50%;background:#3370bc}
   #elapsed{font-variant-numeric:tabular-nums;color:var(--blue)}
+  .answer{white-space:normal;line-height:1.65}
+  .answer :is(p,h2,h3,h4,h5,h6,ul,ol,blockquote,pre,.md-table){margin:6px 0 10px}
+  .answer :is(h2,h3,h4,h5,h6){line-height:1.4;font-size:15px;color:#17385f}
+  .answer h2{font-size:17px}
+  .answer :is(ul,ol){padding-left:22px}
+  .answer li+li{margin-top:4px}
+  .answer a{color:#1257a6;text-decoration:underline;text-underline-offset:2px}
+  .answer blockquote{padding:1px 10px;border-left:3px solid #9fb9db;color:#47607e}
+  .answer code{font:13px/1.55 Consolas,monospace;border-radius:4px;background:#eaf0f7;padding:1px 4px}
+  .answer pre{white-space:pre;overflow:auto;border-radius:7px;background:#edf2f8;padding:9px}
+  .answer pre code{background:none;padding:0}
+  .answer .md-table{overflow:auto}
+  .answer table{border-collapse:collapse;font-size:13px;min-width:100%}
+  .answer :is(td,th){border:1px solid var(--line);padding:5px 8px;min-width:62px;text-align:left}
+  .answer th{background:#edf3fa}
+  .trace{margin:0 0 12px;color:#4d6481;font-size:13px}
+  .trace summary,#queue summary{cursor:pointer;color:var(--blue);font-weight:600}
+  .trace ol{list-style:none;margin:6px 0 0;padding:0 0 0 12px;border-left:2px solid #ccdbef}
+  .trace li{display:flex;gap:8px;align-items:baseline;margin:4px 0;overflow-wrap:anywhere}
+  .trace time{flex:none;font-size:11px;font-variant-numeric:tabular-nums;color:var(--dim)}
+  .trace li[data-state=running]{color:var(--blue)}
+  .trace li[data-state=failed]{color:#963e24}
+  #queue{background:#f0f5fc;border-radius:7px;padding:5px 9px;font-size:12px;margin-bottom:7px;max-height:22cqh;overflow:auto}
+  #queue summary{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  #queue li{display:flex;align-items:center;gap:5px}
+  #queue ol{margin:4px 0 0;padding:0}
+  #queue li span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #queue button{font-size:12px;padding:2px 6px}
+  #enqueue{padding:6px 9px;white-space:nowrap}
+  .actions:has(#enqueue:not([hidden])) #hint{display:none}
+  .actions #send.stop{padding-inline:9px}
+  @container (max-width:360px){.actions #elapsed{font-size:11px}.actions:has(#enqueue:not([hidden])) #attach{font-size:0}}
   #composer.busy{position:relative}
   #composer.busy::before{content:"";position:absolute;inset:-1px 0 auto;height:2px;pointer-events:none;
     background:linear-gradient(90deg,transparent,#74b2fb,#2869bb,transparent) no-repeat;
@@ -301,7 +333,7 @@ function renderCodexPanel(root){
  "提问",
  null,
  null,
- ["button",{"id":"visual","type":"button","role":"switch","aria-checked":"false","aria-label":"发送时附带所选范围的高清图","title":"发送时自动渲染所选范围，随图形数据一起交给 Codex"}],["i",{"aria-hidden":"true"}],null,"高清图",null,
+ ["button",{"id":"visual","type":"button","role":"switch","aria-checked":"false","aria-label":"发送时附带修改前的高清图","title":"首次请求附带当前范围的原图。修改后的预览会自动提交视觉复查。"}],["i",{"aria-hidden":"true"}],null,"高清图",null,
  [
   "select",
   {
@@ -334,6 +366,11 @@ function renderCodexPanel(root){
  ["button",{"type":"button","data-approval":"auto","aria-pressed":"false"}],"完全自动",null,
  null,
  ["span",{"id":"approvalHint","aria-live":"polite"}],"每批修改都需要你确认。",null,
+ null,
+ ["details",{"id":"queue","hidden":""}],
+ ["summary",{"id":"queueTitle"}],null,
+ ["button",{"type":"button","id":"resumeQueue","hidden":""}],"继续发送",null,
+ ["ol",{"id":"queueItems"}],null,
  null,
  ["div",{"class":"box"}],
  ["div",{"id":"images","role":"list","aria-label":"本次发送的参考图"}],null,
@@ -369,6 +406,7 @@ function renderCodexPanel(root){
  "Ctrl + Enter 发送",
  null,
  ["span",{"id":"elapsed","role":"timer","hidden":""}],null,
+ ["button",{"type":"button","id":"enqueue","class":"primary","hidden":"","title":"排队，上一条结束后自动发送"}],"排队 ↑",null,
  [
   "button",
   {
@@ -388,7 +426,7 @@ function renderCodexPanel(root){
    "class": "foot"
   }
  ],
- "发送时会提交附图、范围内的图形和对话。可联网搜索、只读参考本机文件。应用后按 Ctrl + S 保存。",
+ "修改会提交范围内的预览图做视觉复查。可联网搜索、只读参考本机文件。应用后按 Ctrl + S 保存。",
  null,
  null
 ]

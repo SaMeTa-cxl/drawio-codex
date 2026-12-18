@@ -33,7 +33,7 @@ internal static class Host {
         managed=Cli.Managed||Object.Equals(config["managed"],true);
         Cli.Probe(launcher,Cli.Base,managed,false);
         ready=true;
-        if(capabilities)Send(new{ready=true,imageInput=true,diagramImage=true,models=Models()});
+        if(capabilities)Send(new{ready=true,imageInput=true,diagramImage=true,visualReview=true,models=Models()});
         else Send(new{ready=true});
     }
     // Expose only names and supported levels, never the rest of the local cache.
@@ -89,17 +89,21 @@ internal static class Host {
         }
         return args;
     }
-    static object Result(string text,string stderr,int exit){
-        string reply=null;
-        foreach(string line in text.Split('\n')){
-            try{
-                var evt=Cli.Parse(line);string type=Cli.Text(evt,"type");
-                if(type=="item.completed"){
-                    var item=evt["item"] as Map;
-                    if(Cli.Text(item,"type")=="agent_message")reply=Cli.Text(item,"text");
-                }else if(type=="turn.failed"||type=="error")stderr+="\n"+line;
-            }catch{}
-        }
+    // Forward only public updates and operation categories, never raw commands or output.
+    static void Progress(Process p,Map item,bool done){
+        string kind=Cli.Text(item,"type"),text="";
+        if(kind=="agent_message"){
+            text=(Cli.Text(item,"text")??"").Trim();
+            if(!done||text==""||text.StartsWith("{")||text.StartsWith("[")||text.StartsWith("\x60\x60\x60")||Cli.Text(item,"phase")=="final_answer")return;
+            if(text.Length>500)text=text.Substring(0,500)+"…";
+        }else if(kind=="command_execution"){
+            if(Regex.IsMatch(Cli.Text(item,"command")??"",@"\b(Get-Content|ReadAllText|cat|head|tail|rg|Select-String)\b",RegexOptions.IgnoreCase))kind="file";
+        }else if(kind!="web_search"&&kind!="tool_call"&&kind!="mcp_tool_call")return;
+        bool failed=Cli.Text(item,"status")=="failed"||(item.ContainsKey("exit_code")&&item["exit_code"]!=null&&!Object.Equals(item["exit_code"],0));
+        var update=new{kind,id=Cli.Text(item,"id"),done,failed,text};
+        lock(Gate){if(active==p)Send(new{progress=update});}
+    }
+    static object Result(string reply,string stderr,int exit){
         if(exit==0 && reply!=null){
             try{
                 var message=Cli.Parse(reply);
@@ -112,15 +116,28 @@ internal static class Host {
             return new{error="Codex 用量或请求频率受限，请稍后再试。"};
         return new{error="没有收到有效建议。请检查 Codex 版本、网络和模型配置。"};
     }
-    static async Task Query(Process p,byte[] data,bool ask,List<FileStream> files){
+    static async Task Query(Process p,byte[] data,bool ask,bool progress,List<FileStream> files){
         object answer;
         try{
-            var stdout=p.StandardOutput.ReadToEndAsync();var stderr=p.StandardError.ReadToEndAsync();
+            var stderr=p.StandardError.ReadToEndAsync();
             await p.StandardInput.BaseStream.WriteAsync(data,0,data.Length);
             p.StandardInput.Close();
-            await Task.WhenAll(stdout,stderr);
+            string line,last=null,problem="";
+            while((line=await p.StandardOutput.ReadLineAsync())!=null){
+                Map evt;
+                try{evt=Cli.Parse(line);}catch{continue;}
+                if(evt==null)continue;
+                string type=Cli.Text(evt,"type");
+                if((type=="turn.failed"||type=="error")&&problem.Length<16384)problem+=line;
+                if((type!="item.completed"&&type!="item.started")||!evt.ContainsKey("item"))continue;
+                var item=evt["item"] as Map;
+                if(item==null)continue;
+                bool done=type=="item.completed";
+                if(done&&Cli.Text(item,"type")=="agent_message")last=Cli.Text(item,"text");
+                if(progress)Progress(p,item,done);
+            }
             p.WaitForExit();
-            answer=Result(stdout.Result,stderr.Result,p.ExitCode);
+            answer=Result(last,problem+await stderr,p.ExitCode);
             var msg=answer as Map;
             if(ask&&msg!=null)msg["changes"]=new object[0];
         }catch{Cli.Stop(p);answer=new{error="Codex 运行中断，请重试。"};}
@@ -145,14 +162,16 @@ internal static class Host {
             Send(new{error="请缩小选区或缩短问题。"});return;
         }
         bool ask=Cli.Text(m,"mode")=="ask";
-        string payload=Cli.Json(new{mode=ask?"问答":"建议修改",scope=Cli.Text(m,"scope")=="page"?"当前页":"当前选区",firstImageIsDiagram=m.ContainsKey("diagramImage"),history=history??new object[0],diagram=cells,request=prompt});
+        bool checking=!ask&&m.ContainsKey("visualReview")&&Object.Equals(m["visualReview"],true);
+        string payload=Cli.Json(new{mode=checking?"视觉复查":ask?"问答":"建议修改",scope=Cli.Text(m,"scope")=="page"?"当前页":"当前选区",firstImageIsDiagram=m.ContainsKey("diagramImage"),history=history??new object[0],diagram=cells,request=prompt});
         byte[] data=Cli.Utf8.GetBytes(File.ReadAllText(Path.Combine(Cli.Base,"instructions.txt"))+"\n"+payload);
         var files=new List<FileStream>();
         try{
             string args=Exec.Insert(4,Options(m,files));
             var p=Cli.Start(launcher,args,Cli.Base,managed);
             lock(Gate){active=p;}
-            Task.Run(()=>Query(p,data,ask,files));
+            bool progress=m.ContainsKey("progress")&&Object.Equals(m["progress"],true);
+            Task.Run(()=>Query(p,data,ask,progress,files));
         }catch{foreach(var file in files)file.Dispose();throw;}
     }
     static int Main(string[] args){

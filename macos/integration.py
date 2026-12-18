@@ -24,6 +24,8 @@ assert args[0]=='exec' and '--ephemeral' in args and 'read-only' in args
 assert args[-3:]==['--output-schema','schema.json','-'] and Path('schema.json').exists()
 data=json.loads(sys.stdin.read().strip().splitlines()[-1])
 assert data['diagram'][0]['id']=='foo'
+if data['request']=='review':
+    assert data['mode']=='视觉复查' and data['firstImageIsDiagram']
 if data['request']=='images':
     assert args[1:5]==['--model','gpt-test','-c','model_reasoning_effort=high']
     paths=[Path(args[i+1]) for i,arg in enumerate(args) if arg=='--image']
@@ -33,6 +35,9 @@ if data['request']=='images':
     assert all(p.stat().st_mode&0o077==0 for p in paths)
     (Path.home()/'temp-path').write_text(str(paths[0].parent))
 if data['request']=='wait':time.sleep(30)
+if data['request']=='progress':
+    for item in [dict(type='reasoning',text='ignore'),dict(type='agent_message',text='正在读取文件'),dict(type='command_execution',command='cat private',exit_code=0)]:
+        print(json.dumps({'type':'item.completed','item':item}),flush=True)
 reply={'reply':data['request'],'changes':[{'op':'rename','id':'foo','text':'联合调度器'}]}
 print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':json.dumps(reply)}}))
 """,encoding='utf8')
@@ -58,6 +63,8 @@ print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':
         b=json.dumps(m,ensure_ascii=False).encode()
         p.stdin.write(struct.pack('<I',len(b))+b)
         if m.get('prompt')=='wait':return
+        return receive()
+    def receive():
         assert select.select([p.stdout],[],[],6)[0]
         n=struct.unpack('<I',p.stdout.read(4))[0]
         return json.loads(p.stdout.read(n))
@@ -65,11 +72,12 @@ print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':
     cache.parent.mkdir(exist_ok=True)
     cache.write_text(json.dumps({'models':[{'slug':'gpt-test','visibility':'list','supported_reasoning_levels':[{'effort':'high'}]},{'slug':'other','visibility':'hide'}]}))
     hello=exchange(type='ping',capabilities=True)
-    assert hello['ready'] and hello['imageInput'] and hello['diagramImage'] and hello['models']==[{'slug':'gpt-test','levels':['high']}]
+    assert hello['ready'] and hello['imageInput'] and hello['diagramImage'] and hello['visualReview'] and hello['models']==[{'slug':'gpt-test','levels':['high']}]
     import base64
     images=[base64.b64encode(bytes.fromhex(prefix)+bytes(260000)).decode() for prefix in ['89504e470d0a1a0a','ffd8ff']]
     call=dict(type='ask',mode='ask',cells=[{'id':'foo'}],prompt='images',model='gpt-test',effort='high',diagramImage=images[0],images=images[1:])
     assert exchange(**call)['reply']=='images'
+    assert exchange(**(call|dict(mode='edit',prompt='review',visualReview=True)))['reply']=='review'
     assert not Path((home/'temp-path').read_text()).exists()
     for invalid in [dict(model='a & test'),dict(effort='high --help'),dict(images=['bad']),dict(images=images*3)]:
         assert 'error' in exchange(**(call|invalid))
@@ -82,6 +90,11 @@ print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':
     query('edit','wait');time.sleep(.15)
     assert exchange(type='cancel')['cancelled']
     assert query('ask','hello')['reply']=='hello'
+    first=exchange(type='ask',mode='ask',cells=[{'id':'foo'}],prompt='progress',progress=True)
+    assert first['progress']['text']=='正在读取文件'
+    activity=receive()
+    assert activity['progress']['kind']=='file' and 'private' not in str(activity)
+    assert receive()['reply']=='progress'
     p.stdin.close();assert p.wait(3)==0
     print('PASS UTF-8 stdin, ask/edit separation, cancellation and reconnect')
     old=files[0].read_bytes()

@@ -7,7 +7,7 @@ foreach($dir in @('dist','build')){if(!(Test-Path -LiteralPath $dir)){New-Item -
 $common=@('/nologo','/optimize+','/target:winexe','/platform:anycpu','/codepage:65001','/r:System.Web.Extensions.dll')
 & $csc @common '/out:build\DrawioCodexHost.exe' 'windows\Cli.cs' 'windows\Host.cs'
 if($LASTEXITCODE){throw 'Host compilation failed.'}
-$assets=@('build\DrawioCodexHost.exe','host\schema.json','host\instructions.txt','extension\manifest.json','extension\menu.js','extension\worker.js','extension\view.js','extension\panel.js')
+$assets=@('build\DrawioCodexHost.exe','host\schema.json','host\instructions.txt','extension\manifest.json','extension\menu.js','extension\worker.js','extension\view.js','extension\panel.js','extension\marked.umd.js','extension\markdown.js')
 $resources=foreach($file in $assets){"/resource:$file,$([IO.Path]::GetFileName($file))"}
 & $csc @common '/out:dist\DrawioCodex-Setup.exe' '/r:System.Drawing.dll' '/r:System.Windows.Forms.dll' @resources 'windows\Cli.cs' 'windows\Install.cs' 'windows\Setup.cs'
 if($LASTEXITCODE){throw 'Setup compilation failed.'}

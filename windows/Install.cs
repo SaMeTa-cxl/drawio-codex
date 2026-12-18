@@ -8,7 +8,7 @@ using Microsoft.Win32;
 internal static class Install {
     internal const string Name="local.drawio.codex";
     internal static readonly string[] Browsers={@"Software\Microsoft\Edge\NativeMessagingHosts\"+Name,@"Software\Google\Chrome\NativeMessagingHosts\"+Name};
-    internal static readonly string[] Web={"manifest.json","panel.js","worker.js","view.js","menu.js"};
+    internal static readonly string[] Web={"manifest.json","panel.js","worker.js","view.js","menu.js","marked.umd.js","markdown.js"};
     internal static readonly string[] Native={"schema.json","instructions.txt","DrawioCodexHost.exe"};
     internal static string Root=Path.Combine(Cli.Local,"DrawioCodex");
     internal static bool Source;

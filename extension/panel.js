@@ -266,12 +266,18 @@ let port,mode='edit',working=false,history=[],current=null,pending=null,run=0,qu
 let active=null,syncing=null,committing=false
 const drafts=new Map()
 let photos=[],queuedPhotos=[],preparing=false,imageInput=false
-function restoreDraft(){
- input.value=queuedText;photos=queuedPhotos
+let queue=[],paused=false,running=null
+function restoreDraft(reason='未完成'){
+ finishTrace(reason)
+ if(input.value||photos.length||preparing||queue.length){
+  if(running)queue.unshift(running)
+  paused=queue.length>0
+ }else{input.value=queuedText;photos=queuedPhotos}
+ running=null
  queuedText='';queuedPhotos=[];current=null;setBusy(false)
 }
 const visual=$('visual')
-let visualSupported=false
+let visualSupported=false,supportsReview=false
 function bindVisual(){
  const key='drawioVisual'
  let version=0
@@ -345,20 +351,21 @@ function renderPhotos(){
   tile.className='photo';tile.setAttribute('role','listitem')
   tile.title='参考图 '+(index+1)
   remove.type='button';remove.textContent='×';remove.title='移除图片 '+(index+1)
-  remove.setAttribute('aria-label',remove.title);remove.disabled=working||preparing
-  remove.onclick=()=>{if(!working&&!preparing){photos.splice(index,1);renderPhotos();warn();input.focus()}}
+  remove.setAttribute('aria-label',remove.title);remove.disabled=preparing
+  remove.onclick=()=>{if(!preparing){photos.splice(index,1);renderPhotos();warn();input.focus()}}
   tile.append(thumb,remove);tray.append(tile)
  })
- $('attach').disabled=!active||working||preparing||photos.length>=4
+ $('attach').disabled=!active||preparing||photos.length>=4
+ updateCompose()
 }
 function bindImages(){
  const picker=$('picker'),box=$('composer')
  let pickedFor
  async function add(files){
-  if(!active||working||preparing||!files.length)return
+  if(!active||preparing||!files.length)return
   if(photos.length+files.length>4){warn('每次最多添加 4 张图片。');return}
   const file=active
-  warn();preparing=true;renderPhotos();send.disabled=true
+  warn();preparing=true;renderPhotos()
   try{
    const batch=[]
    for(const f of files){
@@ -368,7 +375,7 @@ function bindImages(){
    photos.push(...batch)
   }catch(e){if(file===active)warn(e.message)}
   finally{
-   if(file===active){preparing=false;renderPhotos();send.disabled=!!pending;input.focus()}
+   if(file===active){preparing=false;renderPhotos();input.focus();drainQueue()}
   }
  }
  $('attach').onclick=e=>{if(e.isTrusted){pickedFor=active;picker.click()}}
@@ -385,13 +392,16 @@ function bindImages(){
   if(kind==='dragleave'){if(!box.contains(e.relatedTarget))box.querySelector('.box').classList.remove('drop');return}
   if(!e.dataTransfer.types.includes('Files'))return
   e.preventDefault()
-  box.querySelector('.box').classList.toggle('drop',kind!=='drop'&&!working)
+  box.querySelector('.box').classList.toggle('drop',kind!=='drop')
   if(kind==='drop')add([...e.dataTransfer.files])
  })
 }
 function say(t,kind='note'){
  $('welcome').hidden=true
- const d=document.createElement('div');d.className='bubble '+kind;d.textContent=t;feed.insertBefore(d,thinking);feed.scrollTop=feed.scrollHeight;return d
+ const d=document.createElement('div');d.className='bubble '+kind
+ if(kind==='answer')renderMarkdown(d,t)
+ else d.textContent=t
+ feed.insertBefore(d,thinking);feed.scrollTop=feed.scrollHeight;return d
 }
 function showFoldStatus(){
  $('foldStatus').textContent=!$('message').hidden?'有提示':working?'处理中…':pending?'待确认':''
@@ -434,21 +444,45 @@ function connect(){
   }
   if(m.ready){
    clearTimeout(pingTimer);imageInput=m.imageInput===true;visualSupported=m.diagramImage===true;supportsOptions=Array.isArray(m.models)
+   supportsReview=m.visualReview===true
    catalog=supportsOptions?m.models.filter(v=>validModel.test(v.slug)):[]
    showOptionsState();showOptions();connection(true);warn();return
   }
   if(m.linkError||(!ready&&m.error)){failed('本机未连接',m.linkError||m.error);return}
   if(m.cancelled)return
   if(!working||!current)return
+  if(m.progress){showProgress(m.progress);return}
   if(m.error){warn(m.error);restoreDraft();return}
   const ctx=current
+  if(ctx.candidate){
+   if(m.reply?.trim()==='VISUAL_OK'&&Array.isArray(m.changes)&&!m.changes.length){
+    showProgress({kind:'canvas',done:true,text:'第 '+ctx.checks+' 次视觉复查通过'})
+    m=ctx.candidate;delete ctx.candidate
+   }else{
+    const reason=String(m.reply||'没有收到明确的复查结果').slice(0,240)
+    if(ctx.checks>=3||!Array.isArray(m.changes)||!m.changes.length||
+       !m.changes.every(o=>['move','resize','style','route','waypoints','edgeLabel'].includes(o.op)&&ctx.previewIds.has(o.id))){
+     warn('视觉复查未通过，原图未改动。'+reason);restoreDraft('复查未通过');return
+    }
+    showProgress({kind:'canvas',done:true,text:'正在修正 · '+reason})
+    ctx.candidate.changes.push(...m.changes)
+    ctx.prepared.push(...m.changes)
+    checkVisual(ctx);return
+   }
+  }
   if(m.changes?.some(o=>['icon','replaceIcon'].includes(o.op)&&o.asset?.startsWith('attachment:'))){
    ctx.iconRefs=queuedPhotos.map(p=>p.svg||'data:image/'+(p.data.startsWith('/9j/')?'jpeg':'png')+','+p.data)
   }
-  queuedPhotos=[];queuedText='';current=null;setBusy(false)
+  if(ctx.mode==='edit'&&m.changes?.length&&!ctx.checks){
+   if(!supportsReview){warn('请更新本机连接组件以完成视觉复查，原图未改动。');restoreDraft('需要更新');return}
+   ctx.candidate=m;ctx.checks=0
+   checkVisual(ctx);return
+  }
+  queuedPhotos=[];queuedText='';current=null;running=null;finishTrace('已完成');setBusy(false)
   say(m.reply,'answer')
+  if(ctx.checks)say('视觉复查通过'+(ctx.checks>1?' · 已自动修正 '+(ctx.checks-1)+' 轮':''))
   if(m.changes?.length&&ctx.mode==='edit')review(ctx,m)
-  else remember(ctx,m.reply,'无改动')
+  else{remember(ctx,m.reply,'无改动');drainQueue()}
  })
  p.onDisconnect.addListener(()=>{
   void chrome.runtime.lastError
@@ -471,7 +505,7 @@ function remember(ctx,reply,state){
  })
 }
 function clearFeed(){
- feed.querySelectorAll('.bubble,.review').forEach(e=>e.remove())
+ feed.querySelectorAll('.bubble,.review,.trace').forEach(e=>e.remove())
  $('welcome').hidden=true
 }
 function renderTurns(){
@@ -484,13 +518,14 @@ function renderTurns(){
 function fileKey(file){return file.key||file.instance}
 async function switchFile(file){
  const reconnect=working&&!!current
+ stop()
  if(active){
   const key=fileKey(active)
   drafts.delete(key)
-  drafts.set(key,{draft:working?queuedText:input.value,history,mode,scope:scope.value,review:pending?.proposal,photos:working?queuedPhotos:photos,instance:active.instance})
+  drafts.set(key,{draft:input.value,history,mode,scope:scope.value,review:pending?.proposal,photos,queue,instance:active.instance})
   if(drafts.size>12)drafts.delete(drafts.keys().next().value)
  }
- stop()
+ queue=[];paused=false;renderQueue()
  active=file;pending=null;history=[];queuedText='';input.value='';clearFeed()
  preparing=false;photos=[];renderPhotos()
  if(ready)warn()
@@ -508,7 +543,9 @@ async function switchFile(file){
  drafts.delete(prior)
  setMode(saved?.mode||'edit');scope.value=saved?.scope||'selection'
  input.value=saved?.draft||''
- if(saved&&(saved.instance===file.instance||file.promotedFrom===saved.instance))photos=saved.photos
+ if(saved&&(saved.instance===file.instance||file.promotedFrom===saved.instance)){
+  photos=saved.photos;queue=saved.queue||[];paused=queue.length>0;renderQueue()
+ }
  renderPhotos()
  if(reconnect)connect()
  history=saved?.history||[]
@@ -555,6 +592,7 @@ function trackFile(){
  if(title)observer.observe(title,{childList:true,characterData:true,subtree:true})
  for(const event of ['hashchange','focus','pageshow'])window.addEventListener(event,syncFile)
  document.addEventListener('visibilitychange',syncFile)
+ document.addEventListener('visibilitychange',drainQueue)
  const timer=setInterval(()=>{
   if(!chrome.runtime?.id){clearInterval(timer);observer.disconnect();return}
   if(working||root.host.getClientRects().length)syncFile()
@@ -598,6 +636,46 @@ function permitsAuto(policy,changes){
  return policy==='auto'||(policy==='smart'&&changes.every(o=>nonDeleting.has(o.op)))
 }
 function setMode(m){mode=m;$('approval').hidden=m!=='edit';for(const k of ['ask','edit'])$(k).setAttribute('aria-pressed',String(k===m));input.placeholder=m==='ask'?'询问图中的结构或设计…':'描述你想做的修改…'}
+let trace=null,startedAt=0
+function beginTrace(ctx){
+ const details=document.createElement('details'),title=document.createElement('summary'),list=document.createElement('ol')
+ details.className='trace';details.open=true
+ title.textContent='执行过程'
+ details.append(title,list);feed.insertBefore(details,thinking)
+ trace={details,title,list,rows:new Map()}
+ showProgress({kind:'canvas',done:true,text:'已读取 '+ctx.cells.length+' 个元素'+(ctx.visual?'及画布高清图':'')})
+}
+function showProgress({kind,id,done,failed,text}){
+ if(!trace)return
+ const labels={web_search:'联网搜索',file:'查阅本地文件',command_execution:'执行本地命令',tool_call:'调用工具',mcp_tool_call:'调用工具'}
+ if(!Object.hasOwn(labels,kind)&&kind!=='agent_message'&&kind!=='canvas')return
+ const note=kind==='agent_message'||kind==='canvas'
+ const caption=note?String(text||'').trim().slice(0,510):labels[kind]
+ if(!caption)return
+ const follow=feed.scrollHeight-feed.scrollTop-feed.clientHeight<100
+ const key=id?(current?.checks||0)+':'+kind+':'+id:null
+ let row=key&&trace.rows.get(key)
+ if(!row){
+  if(trace.list.childElementCount>=60)return
+  row=document.createElement('li')
+  const time=document.createElement('time')
+  time.textContent=Math.floor((performance.now()-startedAt)/1000)+'s'
+  row.append(time,document.createElement('span'));trace.list.append(row)
+  if(key)trace.rows.set(key,row)
+ }
+ row.dataset.state=failed?'failed':done?'done':'running'
+ row.lastChild.textContent=note?caption:caption+(failed?' · 失败':done?' · 完成':'…')
+ if(!note)$('phase').textContent=done?(current?.checks?'正在视觉复查':'Codex 正在处理'):'正在'+caption
+ if(follow)feed.scrollTop=feed.scrollHeight
+}
+function finishTrace(label){
+ if(!trace)return
+ for(const li of trace.list.querySelectorAll('[data-state=running]')){
+  li.dataset.state='ended';li.lastChild.textContent=li.lastChild.textContent.replace(/…$/,' · 已结束')
+ }
+ trace.title.textContent='执行过程 · '+label+' · '+Math.floor((performance.now()-startedAt)/1000)+' 秒'
+ trace.details.open=false;trace=null
+}
 function showActivity(on){
  clearInterval(waitTimer)
  $('composer').classList.toggle('busy',on)
@@ -607,7 +685,7 @@ function showActivity(on){
   elapsed.textContent=$('phase').textContent=''
   return
  }
- const start=performance.now()
+ const start=startedAt=performance.now()
  function tick(){
   const seconds=Math.floor((performance.now()-start)/1000)
   const two=n=>String(n).padStart(2,'0')
@@ -624,10 +702,12 @@ function setBusy(on){
  showFoldStatus()
  visual.disabled=on||!!pending
  showOptionsState()
- send.textContent=on?'停止':'发送 ↑';send.classList.toggle('stop',on)
- input.disabled=on;scope.disabled=on||!!pending;send.disabled=preparing||!!pending;$('status').disabled=on
+ send.textContent=on?'停止':'发送 ↑';send.title=on?'停止当前请求':'Ctrl + Enter 发送';send.classList.toggle('stop',on)
+ input.disabled=!active;scope.disabled=false;$('status').disabled=on
+ if(on)input.placeholder='可以继续输入，Ctrl + Enter 加入队列'
+ else setMode(mode)
  renderPhotos()
- for(const k of ['ask','edit'])$(k).disabled=on
+ renderQueue()
  for(const b of approvalButtons)b.disabled=on||!!pending
  $('hint').textContent=pending?'请先处理建议':'Ctrl + Enter 发送'
 }
@@ -636,6 +716,28 @@ async function canvas(action,ctx,ops,visual=false){
  const result=await chrome.runtime.sendMessage({type:'canvas',action,scope:ctx.scope,revision,identity,instance:ctx.instance,ops,allowEmpty:true,visual})
  if(!result||result.error)throw Error(result?.error||'无法读取画布，请刷新绘图页。')
  return result
+}
+async function checkVisual(ctx){
+ const round=++ctx.checks
+ try{
+  $('phase').textContent='正在生成修改后预览'
+  if(!ctx.prepared)ctx.prepared=await prepareIcons(ctx.candidate.changes,ctx.iconRefs)
+  if(current!==ctx)return
+  const draft=await canvas('preview',ctx,ctx.prepared)
+  if(current!==ctx)return
+  ctx.previewIds=new Set(draft.cells.map(c=>c.id))
+  const diagramImage=await renderDiagram(draft.visualSvg)
+  if(current!==ctx)return
+  const check=await canvas('read',ctx)
+  if(current!==ctx)return
+  if(check.revision!==ctx.revision||check.identity!==ctx.identity)throw Error('画布或选区已经变化，请重新发送。')
+  $('phase').textContent='正在视觉复查 · 第 '+round+' 次'
+  showProgress({kind:'canvas',done:true,text:'已生成修改后预览 · 第 '+round+' 次视觉复查'})
+  port.postMessage({type:'ask',progress:true,visualReview:true,mode:'edit',scope:ctx.scope,prompt:ctx.prompt,
+   diagramImage,cells:draft.cells,history:[],images:queuedPhotos.map(p=>p.data),...running.options})
+ }catch(e){
+  if(current===ctx){warn('无法完成视觉复查，原图未改动。'+e.message);restoreDraft('复查中断')}
+ }
 }
 const keys={fillColor:'填充色',strokeColor:'描边色',fontColor:'文字颜色',swimlaneFillColor:'泳道背景',fontSize:'字号',fontStyle:'字形',strokeWidth:'线宽',dashed:'虚线',rounded:'圆角',align:'对齐'}
 // Only paginate the preview. Approval, validation and undo cover the full transaction.
@@ -679,7 +781,7 @@ function review(ctx,m,restored=false){
  const actions=document.createElement('div');actions.className='reviewActions'
  const discard=document.createElement('button'),apply=document.createElement('button');discard.textContent='放弃';apply.textContent='应用到画布';apply.className='primary'
  if(!more.hidden)apply.textContent='应用全部 '+m.changes.length+' 项'
- function finish(status){remember(ctx,m.reply,status);panel.remove();pending=null;setBusy(false);say(status)}
+ function finish(status){remember(ctx,m.reply,status);panel.remove();pending=null;setBusy(false);say(status);drainQueue()}
  discard.onclick=()=>{warn();finish('已放弃，画布没有变化。');input.focus()}
  // Manual and automatic edits share the same conflict checks and undo transaction.
  async function commit(automatic){
@@ -688,7 +790,7 @@ function review(ctx,m,restored=false){
   if(automatic)$('hint').textContent='正在核对画布…'
   try{
    if(m.changes.some(o=>o.op==='icon'||o.op==='replaceIcon'))apply.textContent='正在准备图标…'
-   const ops=await prepareIcons(m.changes,ctx.iconRefs)
+   const ops=ctx.prepared||await prepareIcons(m.changes,ctx.iconRefs)
    if(pending!==panel||active?.instance!==ctx.instance)throw Error('文件已切换，请重新发送。')
    const now=await canvas('read',ctx)
    if(now.revision!==ctx.revision||now.identity!==ctx.identity)throw Error('画布、文件或选区已变化。请恢复原选区或重新发送。')
@@ -714,20 +816,63 @@ function stop(){
  run++
  if(!working)return
  try{if(current)port?.postMessage({type:'cancel'})}catch{ /* The port may already be disconnected. */ }
- restoreDraft()
+ restoreDraft('已停止')
 }
-async function submit(){
- if(working){stop();say('已停止。');return}
- if(!active||pending||send.disabled||preparing||(!input.value.trim()&&!photos.length))return
+function updateCompose(){
+ const waiting=working||!!pending||queue.length>0
+ send.hidden=waiting&&!working
+ send.disabled=!active||(!working&&(preparing||!!pending))
+ $('enqueue').hidden=!waiting
+ $('enqueue').disabled=!active||preparing||(!input.value.trim()&&!photos.length)
+}
+function renderQueue(){
+ const box=$('queue'),list=$('queueItems')
+ box.hidden=!queue.length
+ if(!queue.length){paused=false;box.open=false}
+ if(paused)box.open=true
+ $('resumeQueue').hidden=!paused
+ $('queueTitle').textContent=(paused?'已暂停':pending?'等待确认':'排队中')+' · '+queue.length+' 条'
+ list.replaceChildren()
+ queue.forEach((job,i)=>{
+  const row=document.createElement('li'),label=document.createElement('span'),remove=document.createElement('button')
+  label.textContent=(i+1)+'. '+(job.mode==='ask'?'提问':'修改')+' · '+(job.text.trim()||'图片')+(job.photos.length?' · '+job.photos.length+' 张图':'')
+  label.title=label.textContent
+  remove.textContent='移除';remove.onclick=()=>{queue.splice(i,1);renderQueue()}
+  row.append(label,remove);list.append(row)
+ })
+ updateCompose()
+}
+function drainQueue(){
+ if(!queue.length||paused||working||pending||document.hidden||preparing)return
+ const owner=active
+ setTimeout(async()=>{
+  await syncFile()
+  if(!owner||owner!==active||!queue.length||paused||working||pending||committing||document.hidden||preparing)return
+  if(!ready||!port){paused=true;renderQueue();return}
+  const next=queue.shift()
+  startRequest(next)
+ },0)
+}
+function submit(){
+ if(!active||preparing||(!input.value.trim()&&!photos.length))return
  if(!ready||!port){if(!port)connect();return}
  if(photos.length&&!imageInput){warn('本机连接尚不支持附图，请更新本机组件后重新连接。');return}
  const withDiagram=visual.getAttribute('aria-checked')==='true'
  if(withDiagram&&!visualSupported){warn('请更新本机连接以发送高清图，或关闭“高清图”后重试。');return}
  if(supportsOptions&&model.value&&!validModel.test(modelName())){warn('请输入有效的模型 ID。');customModel.focus();return}
  const options=supportsOptions?{model:modelName(),effort:effort.value}:{}
- warn();queuedText=input.value;queuedPhotos=photos;const ticket=++run
- const ctx={mode:queuedText.trim()?mode:'ask',approval,scope:scope.value,prompt:queuedText.trim()||'请描述所附图片。',instance:active.instance,imageCount:queuedPhotos.length}
- input.value='';photos=[];setBusy(true)
+ const job={text:input.value,photos,mode:input.value.trim()?mode:'ask',approval,scope:scope.value,withDiagram,options}
+ input.value='';photos=[];input.focus({preventScroll:true})
+ if(working||pending||committing||queue.length){
+  queue.push(job);renderQueue();renderPhotos();drainQueue();return
+ }
+ startRequest(job)
+}
+async function startRequest(job){
+ const {withDiagram,options}=job
+ running=job;warn();queuedText=job.text;queuedPhotos=job.photos;const ticket=++run
+ const ctx={mode:job.mode,approval:job.approval,scope:job.scope,prompt:queuedText.trim()||'请描述所附图片。',instance:active.instance,imageCount:queuedPhotos.length}
+ setBusy(true)
  try{
   if(withDiagram)$('phase').textContent='正在生成高清图'
   const {visualSvg,...data}=await canvas('read',ctx,undefined,withDiagram);if(ticket!==run)return
@@ -747,7 +892,8 @@ async function submit(){
   }
   current=ctx
   say(ctx.prompt,'mine');say((ctx.scope==='page'?'当前页':'选区')+' · '+ctx.cells.length+' 个元素'+(diagramImage?' · 已附高清图':'')+(ctx.imageCount?' · '+ctx.imageCount+' 张参考图':''))
-  port.postMessage({type:'ask',mode:ctx.mode,scope:ctx.scope,prompt:ctx.prompt,cells:ctx.cells,history:history.map(t=>({...t,reply:t.reply.slice(0,1100)})),diagramImage,images:ctx.imageCount?queuedPhotos.map(p=>p.data):undefined,...options})
+  ctx.visual=!!diagramImage;beginTrace(ctx)
+  port.postMessage({type:'ask',progress:true,mode:ctx.mode,scope:ctx.scope,prompt:ctx.prompt,cells:ctx.cells,history:history.map(t=>({...t,reply:t.reply.slice(0,1100)})),diagramImage,images:ctx.imageCount?queuedPhotos.map(p=>p.data):undefined,...options})
   $('phase').textContent='Codex 正在思考'
  }catch(e){if(ticket===run){warn(e.message);restoreDraft();syncFile()}}
 }
@@ -757,13 +903,21 @@ $('reset').onclick=async e=>{
  const file=active
  await syncFile()
  if(active!==file||committing)return
- stop();pending=null;history=[];photos=[];input.value='';clearFeed();setBusy(false);warn();input.focus()
+ stop();queue=[];pending=null;history=[];photos=[];input.value='';clearFeed();setBusy(false);warn();input.focus()
  if(file.key)try{await fileHistory(file,'clear')}catch{if(active===file)warn('未能清除本地会话，请重试。')}
 }
-send.onclick=e=>{if(e.isTrusted)submit()};$('status').onclick=connect
+send.onclick=e=>{
+ if(!e.isTrusted)return
+ if(working){stop();say('已停止。');return}
+ submit()
+}
+$('status').onclick=connect
+$('enqueue').onclick=e=>{if(e.isTrusted)submit()}
+$('resumeQueue').onclick=()=>{paused=false;renderQueue();drainQueue()}
+input.addEventListener('input',updateCompose)
 for(const k of ['ask','edit'])$(k).onclick=()=>setMode(k)
 for(const b of root.querySelectorAll('.example'))b.onclick=()=>{if(!working){setMode(b.textContent.startsWith('解释')?'ask':'edit');input.value=b.textContent;input.focus()}}
-input.onkeydown=e=>{if(e.isTrusted&&!e.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!working){e.preventDefault();submit()}}
+input.onkeydown=e=>{if(e.isTrusted&&!e.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();submit()}}
 }
 
 $('hideDock').onclick=hide

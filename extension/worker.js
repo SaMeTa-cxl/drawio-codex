@@ -51,12 +51,12 @@ chrome.runtime.onConnect.addListener(port=>{
  port.onDisconnect.addListener(()=>{try{native.disconnect()}catch{}});
 });
 chrome.runtime.onMessage.addListener((m,s,reply)=>{
- if(!valid(s)||m?.type!=='canvas'||!['document','read','apply'].includes(m.action)||!['selection','page'].includes(m.scope))return;
+ if(!valid(s)||m?.type!=='canvas'||!['document','read','preview','apply'].includes(m.action)||!['selection','page'].includes(m.scope))return;
  (async()=>{
   const tab=await chrome.tabs.get(s.tab.id);
   if(!tab.active||!isEditor(tab.url))throw Error('请回到原来的 draw.io 标签页。');
   const identity=tab.id+'|'+s.documentId;
-  if((m.action==='apply'&&(!m.identity||!m.instance))||(m.identity&&m.identity!==identity))throw Error('文件已切换，请重新发送。');
+  if((['preview','apply'].includes(m.action)&&(!m.identity||!m.instance))||(m.identity&&m.identity!==identity))throw Error('文件已切换，请重新发送。');
   const [res]=await chrome.scripting.executeScript({
    target:{tabId:tab.id,documentIds:[s.documentId]},world:'MAIN',func:drawioAction,
    // executeScript drops null object properties, including explicit endpoint detachment.
@@ -105,6 +105,7 @@ chrome.runtime.onInstalled.addListener(()=>{
 
 // Serialized by chrome.scripting. Identity probes stop before any graph content is read.
 function drawioAction(action,scope,expected,patchJson,expectedInstance,allowEmpty,visual){
+ let scratch,container
  try{
   if(location.origin!=='https://app.diagrams.net'||window!==top)throw Error('请在 draw.io 网页编辑器中打开本地文件。')
   const host=[...document.querySelectorAll('.geDiagramContainer')].find(h=>h.clientWidth&&h.clientHeight)
@@ -165,7 +166,8 @@ function drawioAction(action,scope,expected,patchJson,expectedInstance,allowEmpt
   if(expectedInstance&&instance!==expectedInstance)throw Error('绘图文件已切换，请返回原文件或重新发送。')
   if(action==='document')return {file:{key,instance,name,promotedFrom:binding.promotedFrom}}
   if(graph.isEditing())throw Error('请先结束画布上的文字编辑。')
-  const model=graph.getModel(),sel=graph.getSelectionCells(),page=scope==='page'
+  let model=graph.getModel(),sel=graph.getSelectionCells()
+  const page=scope==='page'
   const validCell=c=>c&&(model.isVertex(c)||model.isEdge(c))
   const items=new Map()
   function collect(c){
@@ -187,24 +189,26 @@ function drawioAction(action,scope,expected,patchJson,expectedInstance,allowEmpt
   }
   const edgeKeys=['edgeStyle','noEdgeStyle','curved','exitX','exitY','entryX','entryY','exitDx','exitDy','entryDx','entryDy','exitPerimeter','entryPerimeter']
   const point=p=>p?{x:p.x,y:p.y}:undefined
-  const cells=[...items].map(([id,c])=>{
-   const style=graph.getCellStyle(c),geo=model.getGeometry(c)||{}
-   const shape=typeof style.shape==='string'?style.shape:''
-   const props=Object.fromEntries(Object.keys(allowed).filter(k=>style[k]!=null&&['number','string'].includes(typeof style[k])).map(k=>[k,String(style[k]).slice(0,60)]))
-   const cell={id,type:model.isEdge(c)?'edge':'node',shape,text:label(c).slice(0,1500),parent:c.parent?.id,source:c.source?.id,target:c.target?.id,x:geo.x,y:geo.y,width:geo.width,height:geo.height,relative:!!geo.relative,style:props}
-   if(shape==='image'&&style.codexIcon)cell.icon=String(style.codexIcon).slice(0,150)
-   if(model.isEdge(c)){
-    for(const k of edgeKeys)if(['number','string'].includes(typeof style[k]))props[k]=String(style[k]).slice(0,60)
-    Object.assign(cell,{sourcePoint:point(geo.sourcePoint),targetPoint:point(geo.targetPoint),points:geo.points?.map(point),labelOffset:point(geo.offset)})
-   }
-   return cell
-  })
-  if(JSON.stringify(cells).length>165000)throw Error('图表内容过多，请只选择要修改的模块。')
+  function snapshot(aliases=new Map()){
+   const ref=c=>aliases.get(c)||c?.id
+   const cells=[...items.values()].map(c=>{
+    const style=graph.getCellStyle(c),geo=model.getGeometry(c)||{}
+    const shape=typeof style.shape==='string'?style.shape:''
+    const props=Object.fromEntries(Object.keys(allowed).filter(k=>style[k]!=null&&['number','string'].includes(typeof style[k])).map(k=>[k,String(style[k]).slice(0,60)]))
+    const cell={id:ref(c),type:model.isEdge(c)?'edge':'node',shape,text:label(c).slice(0,1500),parent:ref(c.parent),source:ref(c.source),target:ref(c.target),x:geo.x,y:geo.y,width:geo.width,height:geo.height,relative:!!geo.relative,style:props}
+    if(shape==='image'&&style.codexIcon)cell.icon=String(style.codexIcon).slice(0,150)
+    if(model.isEdge(c)){
+     for(const k of edgeKeys)if(['number','string'].includes(typeof style[k]))props[k]=String(style[k]).slice(0,60)
+     Object.assign(cell,{sourcePoint:point(geo.sourcePoint),targetPoint:point(geo.targetPoint),points:geo.points?.map(point),labelOffset:point(geo.offset)})
+    }
+    return cell
+   })
+   if(JSON.stringify(cells).length>165000)throw Error('图表内容过多，请只选择要修改的模块。')
+   return cells
+  }
   // The revision stays within the browser. No unrelated page content is sent to the host.
   const revision=JSON.stringify([instance,ui.currentPage?.getId?.(),graph.getDefaultParent()?.id,[...items].map(([id,c])=>[id,c.style,graph.convertValueToString(c),c.geometry,c.parent?.id,c.source?.id,c.target?.id])])
-  if(action==='read'){
-   const result={cells,revision,instance}
-   if(!visual||!items.size)return result
+  function renderScope(){
    try{
     // Use draw.io's vector painter, not the viewport. Exclude even overlapping
     // unselected shapes and page backgrounds from selection-only requests.
@@ -234,14 +238,41 @@ function drawioAction(action,scope,expected,patchJson,expectedInstance,allowEmpt
     for(const el of svg.querySelectorAll('a')){el.removeAttribute('href');el.removeAttributeNS('http://www.w3.org/1999/xlink','href')}
     const xml=new XMLSerializer().serializeToString(svg)
     if(xml.length>12000000)throw Error()
-    result.visualSvg=xml
-   }catch{throw Error('无法生成高清图。请缩小范围、将外链图片嵌入图表，或关闭“高清图”后重试。')}
-   return result
+    return xml
+   }catch{throw Error('无法生成高清图预览，请缩小范围或将外链图片嵌入图表后重试。')}
   }
+  if(action==='read')return {cells:snapshot(),revision,instance,visualSvg:visual&&items.size?renderScope():undefined}
   const patch=patchJson&&JSON.parse(patchJson)
-  if(action!=='apply'||!Array.isArray(patch)||!patch.length)throw Error('没有可应用的修改。')
+  if(!['apply','preview'].includes(action)||!Array.isArray(patch)||!patch.length)throw Error('没有可应用的修改。')
   if(expected!==revision)throw Error('画布或选区已经变化。请恢复原选区或重新发送要求。')
   if(!graph.isEnabled())throw Error('当前图表不可编辑。')
+  if(action==='preview'){
+   // An isolated graph keeps draft edits out of undo, autosave and live selection.
+   const layer=graph.getDefaultParent()?.id
+   const xml=new mxCodec().encode(model)
+   const copy=new mxCodec(xml.ownerDocument).decode(xml)
+   if(!copy||copy===model||copy.getRoot()===model.getRoot())throw Error('无法准备独立画布。')
+   container=document.createElement('div')
+   container.style.cssText='position:fixed;left:-100000px;top:0;width:1600px;height:1000px;visibility:hidden;pointer-events:none;overflow:hidden'
+   document.body.append(container)
+   scratch=new Graph(null,copy,null,graph.getStylesheet())
+   scratch.background=graph.background
+   scratch.defaultParent=copy.getCell(layer)
+   const image=scratch.getImage
+   scratch.getImage=function(state){
+    const src=image.call(this,state)
+    return !src||src.startsWith('data:image/')?src:null
+   }
+   scratch.init(container)
+   graph=scratch;model=copy
+   for(const id of items.keys()){
+    const clone=model.getCell(id)
+    if(!clone)throw Error('预览图形缺失，请重新发送。')
+    const src=graph.getCellStyle(clone).image
+    if(src&&!String(src).startsWith('data:image/'))throw Error('请将外链图片嵌入图表后重试。')
+    items.set(id,clone)
+   }
+  }
   const known=new Map(items),inserted=new Set(),removed=new Set(),jobs=[]
   class EditError extends Error {}
   function check(condition,msg){if(!condition)throw new EditError(msg||'部分修改无法安全执行，未应用。请简化要求。')}
@@ -435,6 +466,19 @@ function drawioAction(action,scope,expected,patchJson,expectedInstance,allowEmpt
   }
   finally{model.endUpdate()}
   graph.refresh()
+  if(action==='preview'){
+   const aliases=new Map()
+   items.clear()
+   for(const [id,c] of known){
+    if(removed.has(c)||!model.contains(c))continue
+    aliases.set(c,id);items.set(String(c.id),c)
+   }
+   sel=[...items.values()]
+   if(!page)graph.setSelectionCells(sel)
+   const visualSvg=items.size?renderScope():'<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="white"/></svg>'
+   return {cells:snapshot(aliases),visualSvg}
+  }
   return {applied:jobs.length}
  }catch(e){return {error:e.message||'无法访问当前画布。'}}
+ finally{try{scratch?.destroy()}finally{container?.remove()}}
 }

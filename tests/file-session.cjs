@@ -17,7 +17,8 @@ const open=require('./browser.cjs'),panel=require('./shadow.cjs'),assert=require
      return {
       onMessage:{addListener(f){respond=f}},onDisconnect:{addListener(){}},disconnect(){},
       postMessage(m){
-       if(m.type==='ping')return respond({ready:true})
+       if(m.type==='ping')return respond({ready:true,visualReview:true})
+       if(m.visualReview)return respond({reply:'VISUAL_OK',changes:[]})
        if(m.type==='cancel')return
        self.received.push([m.prompt,...m.history.map(t=>t.question)])
        const changes=m.mode==='ask'?[]:[{op:'rename',id:'target',text:'错误改动'}]

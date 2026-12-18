@@ -16,7 +16,8 @@ const assert=require('node:assert/strict'),open=require('./browser.cjs'),panel=r
     return {onMessage:{addListener(fn){receive=fn}},onDisconnect:{addListener(){}},
      disconnect(){clearTimeout(timer)},
      postMessage(m){
-      if(m.type==='ping')return receive({ready:true})
+      if(m.type==='ping')return receive({ready:true,visualReview:true})
+      if(m.visualReview)return receive({reply:'VISUAL_OK',changes:[]})
       if(m.type==='cancel'){clearTimeout(timer);return receive({cancelled:true})}
       if(m.prompt==='请求失败')return receive({error:'测试错误'})
       if(m.prompt.startsWith('批量')){
@@ -109,9 +110,8 @@ const assert=require('node:assert/strict'),open=require('./browser.cjs'),panel=r
   await send('延迟')
   await thinking()
   await tab.evaluate(()=>demoGraph.model.setValue(demoGraph.model.getCell('test'),'手动修改'))
-  await review();assert.deepEqual(await value(),['手动修改',120])
-  assert.match(await d.evaluate('this.querySelector("#message").innerText'),/自动应用已暂停/)
-  await d.click('.reviewActions button');await done()
+  await done();assert.deepEqual(await value(),['手动修改',120])
+  assert.match(await d.evaluate('this.querySelector("#message").innerText'),/选区已经变化/)
   console.log('PASS concurrent manual change kept')
   await tab.evaluate(()=>{
    const g=demoGraph
@@ -144,9 +144,8 @@ const assert=require('node:assert/strict'),open=require('./browser.cjs'),panel=r
   await choose('smart');await send('批量删除');await review()
   assert.match(await d.evaluate('this.querySelector(".review b").textContent'),/201 .*含删除/)
   await checkBulk(false);assert.deepEqual(await value(),['手动修改',120]);await d.click('.reviewActions button')
-  await choose('auto');await send('批量无效');await review();await checkBulk(false)
-  assert.match(await d.evaluate('this.querySelector("#message").innerText'),/自动应用已暂停.*不存在/)
-  await d.click('.reviewActions button')
+  await choose('auto');await send('批量无效');await done();await checkBulk(false)
+  assert.match(await d.evaluate('this.querySelector("#message").innerText'),/原图未改动.*不存在/)
   await send('批量翻译');await done();await checkBulk(true)
   console.log('PASS deletion and invalid reference beyond preview, full automatic apply')
   await d.close()

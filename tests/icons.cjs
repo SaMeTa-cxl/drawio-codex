@@ -9,7 +9,8 @@ const assert=require('node:assert/strict'),open=require('./browser.cjs'),panel=r
     let receive
     return {onMessage:{addListener(fn){receive=fn}},onDisconnect:{addListener(){}},disconnect(){},
      postMessage(m){
-      if(m.type==='ping')return receive({ready:true,imageInput:true,diagramImage:true})
+      if(m.type==='ping')return receive({ready:true,imageInput:true,diagramImage:true,visualReview:true})
+      if(m.visualReview)return receive({reply:'VISUAL_OK',changes:[]})
       if(m.type==='ask'){
        self.snapshot=m.cells;self.hasPhoto=!!m.images?.[0]?.startsWith('iVBOR')
        receive({reply:'测试',changes:self.nextPatch})
@@ -32,13 +33,15 @@ const assert=require('node:assert/strict'),open=require('./browser.cjs'),panel=r
   })
   const submit=async(ops,fail=false)=>{
    await worker.evaluate(p=>{self.nextPatch=p},ops)
-   await d.click('#input');await t.keyboard.insertText('添加图标');await d.click('#send')
-   await d.waitFor('!!this.querySelector(".review")')
+   await d.click('#input');await t.keyboard.press('Control+a');await t.keyboard.insertText('添加图标');await d.click('#send')
+   await d.waitFor('!!this.querySelector(".review")||!this.querySelector("#message").hidden',24000)
+   const problem=await d.evaluate('this.querySelector("#message").textContent')
+   if(fail){assert.match(problem,/原图未改动/);return}
+   assert.equal(problem,'')
    await d.click('.reviewActions .primary')
    await d.waitFor('!this.querySelector(".review")||!this.querySelector("#message").hidden',24000)
    const error=await d.evaluate('this.querySelector("#message").textContent')
-   if(!fail)assert.equal(error,'')
-   else{assert.ok(error);await d.click('.reviewActions button')}
+   assert.equal(error,'')
   }
   const box=(n,asset)=>({op:'icon',id:'new'+n,x:70*n,y:110,width:50,height:50,asset,color:'#194E95'})
   const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="14" fill="#138870"/></svg>'

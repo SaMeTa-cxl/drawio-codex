@@ -67,6 +67,8 @@ type config struct {
 }
 type request struct {
 	Capabilities              bool
+	Progress                  bool
+	VisualReview              bool
 	Type, Mode, Scope, Prompt string
 	Model, Effort             string
 	Images                    []string
@@ -129,7 +131,37 @@ func (c config) probe(dir string, version bool) error {
 	}
 	return nil
 }
-func (c config) query(ctx context.Context, dir string, m request) any {
+
+type cliItem struct {
+	Type, ID, Text, Status, Phase, Command string
+	ExitCode                               int `json:"exit_code"`
+}
+
+var fileCommand = regexp.MustCompile("(?i)\\b(Get-Content|ReadAllText|cat|head|tail|rg|Select-String)\\b")
+
+func (item cliItem) update(done bool) obj {
+	kind, text := item.Type, ""
+	switch kind {
+	case "agent_message":
+		text = strings.TrimSpace(item.Text)
+		if !done || text == "" || strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[") || strings.HasPrefix(text, "\x60\x60\x60") || item.Phase == "final_answer" {
+			return nil
+		}
+		if r := []rune(text); len(r) > 500 {
+			text = string(r[:500]) + "…"
+		}
+	case "command_execution":
+		if fileCommand.MatchString(item.Command) {
+			kind = "file"
+		}
+	case "web_search", "tool_call", "mcp_tool_call":
+	default:
+		return nil
+	}
+	return obj{"progress": obj{"kind": kind, "id": item.ID, "done": done, "failed": item.Status == "failed" || item.ExitCode != 0, "text": text}}
+}
+
+func (c config) query(ctx context.Context, dir string, m request, progress chan<- obj) any {
 	if strings.TrimSpace(m.Prompt) == "" || utf8.RuneCountInString(m.Prompt) > 4000 || m.Cells == nil || len(m.Cells) > 1200 || len(m.History) > 6 {
 		return obj{"error": "请缩小选区或缩短问题。"}
 	}
@@ -139,6 +171,8 @@ func (c config) query(ctx context.Context, dir string, m request) any {
 	mode, scope := "建议修改", "当前选区"
 	if m.Mode == "ask" {
 		mode = "问答"
+	} else if m.VisualReview {
+		mode = "视觉复查"
 	}
 	if m.Scope == "page" {
 		scope = "当前页"
@@ -197,28 +231,46 @@ func (c config) query(ctx context.Context, dir string, m request) any {
 	args = append(args, "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "-c", "features.shell_tool=true", "-c", "web_search=live", "-c", "mcp_servers.cua_repl.enabled=false", "-c", "mcp_servers.node_repl.enabled=false", "-c", "mcp_servers.cannlab.enabled=false", "--json", "--output-schema", "schema.json", "-")
 	cmd := c.command(ctx, dir, args...)
 	cmd.Stdin = io.MultiReader(bytes.NewReader(instructions), strings.NewReader("\n"), bytes.NewReader(data))
-	out, problem := &limited{max: 4000000}, &limited{max: 16384}
-	cmd.Stdout = out
+	problem := &limited{max: 16384}
 	cmd.Stderr = problem
-	err = cmd.Run()
+	out, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return obj{"error": "无法启动本机 Codex。"}
+	}
 	var last string
-	sc := bufio.NewScanner(bytes.NewReader(out.Bytes()))
+	events := &limited{max: 16384}
+	sc := bufio.NewScanner(out)
 	sc.Buffer(nil, 2000000)
 	for sc.Scan() {
 		var event struct {
 			Type string
-			Item struct{ Type, Text string }
+			Item cliItem
 		}
 		if json.Unmarshal(sc.Bytes(), &event) != nil {
 			continue
 		}
-		if event.Type == "item.completed" && event.Item.Type == "agent_message" {
-			last = event.Item.Text
+		if event.Type == "item.completed" || event.Type == "item.started" {
+			done := event.Type == "item.completed"
+			if done && event.Item.Type == "agent_message" {
+				last = event.Item.Text
+			}
+			if m.Progress {
+				if update := event.Item.update(done); update != nil {
+					select {
+					case progress <- update:
+					case <-ctx.Done():
+					}
+				}
+			}
 		}
 		if event.Type == "turn.failed" || event.Type == "error" {
-			problem.Write(sc.Bytes())
+			events.Write(sc.Bytes())
 		}
 	}
+	if sc.Err() != nil {
+		_, _ = io.Copy(io.Discard, out)
+	}
+	err = cmd.Wait()
 	var a answer
 	if err == nil && sc.Err() == nil && json.Unmarshal([]byte(last), &a) == nil && a.Changes != nil && a.Reply != "" {
 		if m.Mode == "ask" {
@@ -226,7 +278,7 @@ func (c config) query(ctx context.Context, dir string, m request) any {
 		}
 		return a
 	}
-	reason := strings.ToLower(problem.String())
+	reason := strings.ToLower(problem.String() + events.String())
 	if strings.Contains(reason, "429") || strings.Contains(reason, "usage limit") {
 		return obj{"error": "Codex 用量或频率受限，请稍后重试。"}
 	}
@@ -283,6 +335,7 @@ func serve(dir string, r io.Reader, w io.Writer) error {
 	defer close(done)
 	go readMessages(r, in, done)
 	var result chan any
+	progress := make(chan obj)
 	var cancel context.CancelFunc
 	stop := func() {
 		if cancel != nil {
@@ -297,6 +350,8 @@ func serve(dir string, r io.Reader, w io.Writer) error {
 	for {
 		var reply any
 		select {
+		case update := <-progress:
+			reply = update
 		case reply = <-result:
 			cancel()
 			cancel = nil
@@ -317,7 +372,7 @@ func serve(dir string, r io.Reader, w io.Writer) error {
 				if ready {
 					reply = obj{"ready": true}
 					if m.Capabilities {
-						reply = obj{"ready": true, "imageInput": true, "diagramImage": true, "models": models()}
+					reply = obj{"ready": true, "imageInput": true, "diagramImage": true, "visualReview": true, "models": models()}
 					}
 				} else {
 					reply = obj{"error": err.Error()}
@@ -326,7 +381,7 @@ func serve(dir string, r io.Reader, w io.Writer) error {
 				ctx, abort := context.WithCancel(context.Background())
 				cancel = abort
 				result = make(chan any, 1)
-				go func(ch chan any) { ch <- c.query(ctx, dir, m) }(result)
+				go func(ch chan any) { ch <- c.query(ctx, dir, m, progress) }(result)
 				continue
 			default:
 				reply = obj{"error": "请先重新连接本机 Codex。"}
